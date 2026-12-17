@@ -127,4 +127,7 @@ public partial class UpdateDialog : Window
         if (_isDownloading) return;
         Close();
     }
+
+    private void Header_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => DwmBackdropHelper.HandleTitleBarDrag(this, e);
 }

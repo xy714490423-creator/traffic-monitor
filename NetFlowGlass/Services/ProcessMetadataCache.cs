@@ -38,7 +38,7 @@ public sealed class ProcessMetadataCache
         ProcessMetadata meta;
         if (pid == 0)
         {
-            meta = new ProcessMetadata("sys:idle", "Idle", "系统空闲进程", "", AppCategory.SystemApp, _invalidAppIcon);
+            meta = new ProcessMetadata("sys:idle", "Idle", "Idle", "", AppCategory.SystemApp, _invalidAppIcon);
         }
         else if (pid == 4)
         {

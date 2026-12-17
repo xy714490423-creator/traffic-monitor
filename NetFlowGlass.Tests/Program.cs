@@ -185,6 +185,13 @@ internal static class Program
             var qToday = reloaded.QueryHistory(today, today);
             Assert(qToday.TotalDownload == 10_000 && qToday.TotalUpload == 5_000, "Today query");
 
+            var todayTotals = reloaded.QueryTodayTotals(today);
+            Assert(todayTotals.TodayDownload == 10_000 && todayTotals.TodayUpload == 5_000, "QueryTodayTotals today");
+
+            // Midnight 00:00 rollover must reset right-column daily totals to (0, 0) automatically!
+            var nextMidnightTotals = reloaded.QueryTodayTotals(today.AddDays(1));
+            Assert(nextMidnightTotals.TodayDownload == 0 && nextMidnightTotals.TodayUpload == 0, "Midnight 00:00 reset to 0");
+
             var q3Days = reloaded.QueryHistory(today.AddDays(-2), today);
             Assert(q3Days.TotalDownload == 30_000 && q3Days.TotalUpload == 20_000, "Last 3 days query");
 
@@ -225,5 +232,12 @@ internal static class Program
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.0.1"), "v1.0.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.1"), "v1.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "2.0.0"), "2.0.0 is newer than 1.0.0");
+
+        // Idle & System non-throttlable kernel check + widget speed formatting
+        Assert(FormatUtils.IsNonThrottlableKernelProcess("Idle"), "Idle is non-throttlable");
+        Assert(FormatUtils.IsNonThrottlableKernelProcess("System"), "System is non-throttlable");
+        Assert(!FormatUtils.IsNonThrottlableKernelProcess("QQLive.exe"), "QQLive.exe is throttlable");
+        Assert(FormatUtils.FormatCompactDockSpeed(43300) == "42K", "Compact dock speed 42K");
+        Assert(FormatUtils.FormatWidgetTotalBytes(1_224_065_679L) == "1.14GB", "Widget total 1.14GB");
     }
 }

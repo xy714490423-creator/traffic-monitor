@@ -71,7 +71,6 @@ public partial class MainWindow : Window
 
         RealtimeItemsControl.ItemsSource = _realtimeRows;
 
-        DwmBackdropHelper.AttachMaximizePadding(this, RootGlassBorder);
         SourceInitialized += (_, _) => DwmBackdropHelper.ApplyFrostedGlass(this, ThemeManager.CurrentIsDark);
         Closing += MainWindow_Closing;
 
@@ -286,7 +285,11 @@ public partial class MainWindow : Window
             EngineShortText.Text = "引擎已暂停";
         }
 
-        _floatingWindow?.UpdateSpeeds(args.TotalDownloadSpeed, args.TotalUploadSpeed);
+        _floatingWindow?.UpdateMetrics(
+            args.TotalDownloadSpeed,
+            args.TotalUploadSpeed,
+            args.TodayTotalDownloadBytes,
+            args.TodayTotalUploadBytes);
 
         if (_trayIcon != null)
         {
@@ -467,6 +470,9 @@ public partial class MainWindow : Window
         }
     }
 
+    private void TitleBar_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
+        => DwmBackdropHelper.HandleTitleBarDrag(this, e, allowMaximizeToggle: true);
+
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
 
     private void Maximize_Click(object sender, RoutedEventArgs e)
@@ -612,29 +618,35 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: RealtimeRowViewModel vm } btn) return;
 
         var cm = new ContextMenu();
-        var itemLimit = new MenuItem { Header = "设置网速限制..." };
-        itemLimit.Click += (_, _) => OpenSpeedLimitEditor(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category, vm.Icon);
-        cm.Items.Add(itemLimit);
+        if (vm.CanThrottle)
+        {
+            var itemLimit = new MenuItem { Header = "设置网速限制..." };
+            itemLimit.Click += (_, _) => OpenSpeedLimitEditor(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category, vm.Icon);
+            cm.Items.Add(itemLimit);
 
-        var itemBlock = new MenuItem { Header = vm.BlockMenuHeader };
-        itemBlock.Click += (_, _) => ToggleQuickBlockApp(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category);
-        cm.Items.Add(itemBlock);
+            var itemBlock = new MenuItem { Header = vm.BlockMenuHeader };
+            itemBlock.Click += (_, _) => ToggleQuickBlockApp(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category);
+            cm.Items.Add(itemBlock);
+        }
 
         var itemConns = new MenuItem { Header = "查看该程序连接详情" };
         itemConns.Click += (_, _) => ShowAllConnectionsWindow(vm.AppKey);
         cm.Items.Add(itemConns);
 
-        cm.Items.Add(new Separator());
+        if (!string.IsNullOrWhiteSpace(vm.ExePath))
+        {
+            cm.Items.Add(new Separator());
 
-        var itemLocate = new MenuItem { Header = "定位文件所在目录", IsEnabled = !string.IsNullOrWhiteSpace(vm.ExePath) && File.Exists(vm.ExePath) };
-        itemLocate.Click += (_, _) => LocateFileInExplorer(vm.ExePath);
-        cm.Items.Add(itemLocate);
+            var itemLocate = new MenuItem { Header = "定位文件所在目录", IsEnabled = File.Exists(vm.ExePath) };
+            itemLocate.Click += (_, _) => LocateFileInExplorer(vm.ExePath);
+            cm.Items.Add(itemLocate);
 
-        var itemCopy = new MenuItem { Header = "复制程序路径", IsEnabled = !string.IsNullOrWhiteSpace(vm.ExePath) };
-        itemCopy.Click += (_, _) => { try { Clipboard.SetText(vm.ExePath); } catch { } };
-        cm.Items.Add(itemCopy);
+            var itemCopy = new MenuItem { Header = "复制程序路径" };
+            itemCopy.Click += (_, _) => { try { Clipboard.SetText(vm.ExePath); } catch { } };
+            cm.Items.Add(itemCopy);
+        }
 
-        if (!FormatUtils.IsCriticalSystemOrSecurityApp(vm.ExeName, vm.Category))
+        if (vm.CanThrottle && !FormatUtils.IsCriticalSystemOrSecurityApp(vm.ExeName, vm.Category))
         {
             cm.Items.Add(new Separator());
             var itemKill = new MenuItem { Header = "结束该程序进程" };
@@ -648,6 +660,8 @@ public partial class MainWindow : Window
 
     private void OpenSpeedLimitEditor(string exeName, string displayName, string exePath, AppCategory cat, ImageSource? icon)
     {
+        if (FormatUtils.IsNonThrottlableKernelProcess(exeName))
+            return;
         var existing = _store.FindMatchingRule(exeName, exePath);
         var dlg = new EditSpeedLimitDialog(exeName, displayName, exePath, cat, icon, existing)
         {
@@ -906,15 +920,18 @@ public partial class MainWindow : Window
         if (sender is not Button { Tag: HistoryRowViewModel vm } btn) return;
 
         var cm = new ContextMenu();
-        var itemLimit = new MenuItem { Header = "设置网速限制..." };
-        itemLimit.Click += (_, _) => OpenSpeedLimitEditor(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category, vm.Icon);
-        cm.Items.Add(itemLimit);
+        if (vm.CanThrottle)
+        {
+            var itemLimit = new MenuItem { Header = "设置网速限制..." };
+            itemLimit.Click += (_, _) => OpenSpeedLimitEditor(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category, vm.Icon);
+            cm.Items.Add(itemLimit);
 
-        var itemBlock = new MenuItem { Header = vm.BlockMenuHeader };
-        itemBlock.Click += (_, _) => ToggleQuickBlockApp(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category);
-        cm.Items.Add(itemBlock);
+            var itemBlock = new MenuItem { Header = vm.BlockMenuHeader };
+            itemBlock.Click += (_, _) => ToggleQuickBlockApp(vm.ExeName, vm.DisplayName, vm.ExePath, vm.Category);
+            cm.Items.Add(itemBlock);
 
-        cm.Items.Add(new Separator());
+            cm.Items.Add(new Separator());
+        }
 
         var itemLocate = new MenuItem { Header = "定位文件所在目录", IsEnabled = !string.IsNullOrWhiteSpace(vm.ExePath) && File.Exists(vm.ExePath) };
         itemLocate.Click += (_, _) => LocateFileInExplorer(vm.ExePath);

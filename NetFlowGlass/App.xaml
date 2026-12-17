@@ -28,6 +28,10 @@
         <SolidColorBrush x:Key="UpSpeedBrush" Color="#F59E0B" />
         <SolidColorBrush x:Key="DangerBrush" Color="#F87171" />
         <SolidColorBrush x:Key="SuccessBrush" Color="#10B981" />
+        <SolidColorBrush x:Key="WidgetTintBrush" Color="#D818202E" />
+        <SolidColorBrush x:Key="WidgetSpeedBrush" Color="#3CD6C6" />
+        <SolidColorBrush x:Key="WidgetTotalBrush" Color="#FB7185" />
+        <SolidColorBrush x:Key="WidgetIconBrush" Color="#E2E8F0" />
 
         <!-- Disable ugly dotted focus rectangle globally on CheckBox -->
         <Style TargetType="CheckBox">

@@ -179,4 +179,7 @@ public partial class EditSpeedLimitDialog : Window
         DialogResult = false;
         Close();
     }
+
+    private void Header_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => DwmBackdropHelper.HandleTitleBarDrag(this, e);
 }

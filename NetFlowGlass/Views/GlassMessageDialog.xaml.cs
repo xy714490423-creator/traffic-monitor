@@ -19,6 +19,9 @@ public partial class GlassMessageDialog : Window
         SourceInitialized += (_, _) => DwmBackdropHelper.ApplyFrostedGlass(this, ThemeManager.CurrentIsDark);
     }
 
+    private void Header_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => DwmBackdropHelper.HandleTitleBarDrag(this, e);
+
     private void Confirm_Click(object sender, RoutedEventArgs e)
     {
         DialogResult = true;

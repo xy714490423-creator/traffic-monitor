@@ -168,4 +168,7 @@ public partial class SpeedLimitListWindow : Window
     }
 
     private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+    private void Header_MouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs e)
+        => DwmBackdropHelper.HandleTitleBarDrag(this, e, allowMaximizeToggle: true);
 }

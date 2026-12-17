@@ -18,6 +18,8 @@ public sealed record RealtimeAppSnapshot(
 public sealed record RealtimeTickEventArgs(
     long TotalDownloadSpeed,
     long TotalUploadSpeed,
+    long TodayTotalDownloadBytes,
+    long TodayTotalUploadBytes,
     bool IsElevated,
     bool IsKernelMonitorActive,
     bool IsShaperActive,
@@ -368,8 +370,8 @@ public sealed class TrafficEngine : IDisposable
 
         foreach (var c in allConns)
         {
-            if (c.ProcessId <= 0) continue;
-            // Match Huorong main list: count real external/listening sockets or active sockets per app
+            if (c.ProcessId < 0) continue;
+            // Include PID 0 (Idle) and PID 4 (System) just like Huorong so active/closing sockets are visible
             var meta = _metaCache.ResolvePid(c.ProcessId);
             metaByApp[meta.AppKey] = meta;
             if (!connsByApp.TryGetValue(meta.AppKey, out var list))
@@ -475,9 +477,13 @@ public sealed class TrafficEngine : IDisposable
             statusText = "内核实时监控运行中（当前无限速规则）";
         }
 
+        var (todayDown, todayUp) = _store.QueryTodayTotals();
+
         TickUpdated?.Invoke(new RealtimeTickEventArgs(
             totalDownSpeed,
             totalUpSpeed,
+            todayDown,
+            todayUp,
             IsElevated,
             monActive,
             shaperActive,

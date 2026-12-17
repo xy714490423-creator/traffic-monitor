@@ -110,6 +110,8 @@ public sealed class ConfigAndHistoryStore
                 ShowFloatingWidget = _settings.ShowFloatingWidget,
                 FloatingLeft = _settings.FloatingLeft,
                 FloatingTop = _settings.FloatingTop,
+                FloatingDockEdge = _settings.FloatingDockEdge,
+                FloatingPinExpanded = _settings.FloatingPinExpanded,
                 HideLocalConnections = _settings.HideLocalConnections,
                 MinimizeToTrayOnClose = _settings.MinimizeToTrayOnClose,
             };
@@ -279,6 +281,25 @@ public sealed class ConfigAndHistoryStore
             entry.DownloadBytes += Math.Max(0, downloadBytes);
             entry.UploadBytes += Math.Max(0, uploadBytes);
             _historyDirty = true;
+        }
+    }
+
+    public (long TodayDownload, long TodayUpload) QueryTodayTotals(DateOnly? dateOverride = null)
+    {
+        string todayKey = (dateOverride ?? DateOnly.FromDateTime(DateTime.Now)).ToString("yyyy-MM-dd");
+        lock (_historyLock)
+        {
+            if (!_historyByDate.TryGetValue(todayKey, out var dayMap))
+                return (0, 0);
+
+            long down = 0;
+            long up = 0;
+            foreach (var item in dayMap.Values)
+            {
+                down += item.DownloadBytes;
+                up += item.UploadBytes;
+            }
+            return (down, up);
         }
     }
 

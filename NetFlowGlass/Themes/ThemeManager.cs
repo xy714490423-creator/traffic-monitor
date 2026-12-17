@@ -43,6 +43,11 @@ public static class ThemeManager
             SetBrush(res, "UpSpeedBrush", "#F59E0B");
             SetBrush(res, "DangerBrush", "#F87171");
             SetBrush(res, "SuccessBrush", "#10D08E");
+
+            SetBrush(res, "WidgetTintBrush", "#D818202E");
+            SetBrush(res, "WidgetSpeedBrush", "#3CD6C6");
+            SetBrush(res, "WidgetTotalBrush", "#FB7185");
+            SetBrush(res, "WidgetIconBrush", "#E2E8F0");
         }
         else
         {
@@ -74,6 +79,11 @@ public static class ThemeManager
             SetBrush(res, "UpSpeedBrush", "#D97706");
             SetBrush(res, "DangerBrush", "#DC2626");
             SetBrush(res, "SuccessBrush", "#059669");
+
+            SetBrush(res, "WidgetTintBrush", "#E2F4F8FE");
+            SetBrush(res, "WidgetSpeedBrush", "#0D9488");
+            SetBrush(res, "WidgetTotalBrush", "#E11D48");
+            SetBrush(res, "WidgetIconBrush", "#334155");
         }
 
         foreach (Window win in Application.Current.Windows)

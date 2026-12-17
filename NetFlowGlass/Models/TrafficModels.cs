@@ -71,6 +71,9 @@ public sealed class AppSettings
     public bool ShowFloatingWidget { get; set; } = false;
     public double FloatingLeft { get; set; } = -1;
     public double FloatingTop { get; set; } = -1;
+    // 0 = None, 1 = Left, 2 = Right, 3 = Top
+    public int FloatingDockEdge { get; set; } = 0;
+    public bool FloatingPinExpanded { get; set; } = false;
     public bool HideLocalConnections { get; set; } = false;
     public bool MinimizeToTrayOnClose { get; set; } = true;
 }
@@ -95,6 +98,59 @@ public static class FormatUtils
         if (mb < 1024.0) return $"{mb:F1}MB/s";
         double gb = mb / 1024.0;
         return $"{gb:F2}GB/s";
+    }
+
+    /// <summary>
+    /// Compact speed format for the Floating Widget (e.g. "0.0KB", "42.3KB", "12.8MB") matching user's reference style.
+    /// </summary>
+    public static string FormatWidgetSpeed(long bytesPerSec)
+    {
+        if (bytesPerSec <= 0) return "0.0KB";
+        if (bytesPerSec < 1024)
+        {
+            double subKb = bytesPerSec / 1024.0;
+            return subKb < 0.05 ? $"{bytesPerSec}B" : $"{subKb:F2}KB";
+        }
+        double kb = bytesPerSec / 1024.0;
+        if (kb < 100.0) return $"{kb:F2}KB";
+        if (kb < 1024.0) return $"{kb:F1}KB";
+        double mb = kb / 1024.0;
+        if (mb < 100.0) return $"{mb:F2}MB";
+        if (mb < 1024.0) return $"{mb:F1}MB";
+        double gb = mb / 1024.0;
+        return $"{gb:F2}GB";
+    }
+
+    /// <summary>
+    /// Ultra-compact speed format for the edge-docked collapsed pill (e.g. "0B", "42K", "9.5M").
+    /// </summary>
+    public static string FormatCompactDockSpeed(long bytesPerSec)
+    {
+        if (bytesPerSec <= 0) return "0B";
+        if (bytesPerSec < 1024) return $"{bytesPerSec}B";
+        double kb = bytesPerSec / 1024.0;
+        if (kb < 10.0) return $"{kb:F1}K";
+        if (kb < 1024.0) return $"{kb:F0}K";
+        double mb = kb / 1024.0;
+        if (mb < 10.0) return $"{mb:F1}M";
+        if (mb < 1024.0) return $"{mb:F0}M";
+        double gb = mb / 1024.0;
+        return $"{gb:F1}G";
+    }
+
+    public static string FormatWidgetTotalBytes(long bytes)
+    {
+        if (bytes <= 0) return "0.0KB";
+        if (bytes < 1024) return $"{bytes}B";
+        double kb = bytes / 1024.0;
+        if (kb < 1024.0) return kb >= 100 ? $"{kb:F0}KB" : $"{kb:F1}KB";
+        double mb = kb / 1024.0;
+        if (mb < 1024.0) return mb >= 100 ? $"{mb:F0}MB" : $"{mb:F1}MB";
+        double gb = mb / 1024.0;
+        if (gb < 100.0) return $"{gb:F2}GB";
+        if (gb < 1024.0) return $"{gb:F1}GB";
+        double tb = gb / 1024.0;
+        return $"{tb:F2}TB";
     }
 
     public static string FormatLimit(long bytesPerSec)
@@ -155,6 +211,19 @@ public static class FormatUtils
         }
 
         return AppCategory.ThirdParty;
+    }
+
+    public static bool IsNonThrottlableKernelProcess(string exeName, string? appKey = null)
+    {
+        if (!string.IsNullOrWhiteSpace(appKey) &&
+            (string.Equals(appKey, "sys:idle", StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(appKey, "sys:system", StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        return string.Equals(exeName, "Idle", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(exeName, "System", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsCriticalSystemOrSecurityApp(string exeName, AppCategory category)

@@ -37,8 +37,10 @@ public partial class App : Application
 
         bool noElevate = e.Args.Any(a => string.Equals(a, "--no-elevate", StringComparison.OrdinalIgnoreCase));
         bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
+        int capIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--capture-ui", StringComparison.OrdinalIgnoreCase));
+        bool isCaptureMode = capIdx >= 0 && capIdx + 1 < e.Args.Length;
 
-        if (!noElevate && !TrafficEngine.CheckIsAdministrator())
+        if (!isCaptureMode && !noElevate && !TrafficEngine.CheckIsAdministrator())
         {
             if (TryRelaunchAsAdministrator(e.Args))
             {
@@ -47,17 +49,20 @@ public partial class App : Application
             }
         }
 
-        _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
-        if (!createdNew)
+        if (!isCaptureMode)
         {
-            try
+            _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
+            if (!createdNew)
             {
-                using var existingWake = EventWaitHandle.OpenExisting(WakeEventName);
-                existingWake.Set();
+                try
+                {
+                    using var existingWake = EventWaitHandle.OpenExisting(WakeEventName);
+                    existingWake.Set();
+                }
+                catch { }
+                Shutdown(0);
+                return;
             }
-            catch { }
-            Shutdown(0);
-            return;
         }
 
         var store = new ConfigAndHistoryStore();
@@ -70,32 +75,34 @@ public partial class App : Application
         var mainWin = new MainWindow(store, metaCache, engine, startMinimized);
         MainWindow = mainWin;
 
-        _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
-        _wakeListenerCts = new CancellationTokenSource();
-        var token = _wakeListenerCts.Token;
-        Task.Run(() =>
+        if (!isCaptureMode)
         {
-            while (!token.IsCancellationRequested)
+            _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+            _wakeListenerCts = new CancellationTokenSource();
+            var token = _wakeListenerCts.Token;
+            Task.Run(() =>
             {
-                if (_wakeEvent.WaitOne(500))
+                while (!token.IsCancellationRequested)
                 {
-                    Dispatcher.InvokeAsync(() => mainWin.BringToFrontFromTray());
+                    if (_wakeEvent.WaitOne(500))
+                    {
+                        Dispatcher.InvokeAsync(() => mainWin.BringToFrontFromTray());
+                    }
                 }
-            }
-        }, token);
+            }, token);
+        }
 
         engine.Start();
 
         if (!startMinimized)
         {
-            int capIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--capture-ui", StringComparison.OrdinalIgnoreCase));
-            if (capIdx >= 0 && capIdx + 1 < e.Args.Length)
+            if (isCaptureMode)
             {
                 string outPng = e.Args[capIdx + 1];
                 mainWin.Topmost = true;
                 mainWin.Show();
                 mainWin.Activate();
-                _ = CaptureWindowAndExitAsync(mainWin, outPng);
+                _ = CaptureWindowAndExitAsync(mainWin, store, outPng);
                 return;
             }
             mainWin.Show();
@@ -108,23 +115,53 @@ public partial class App : Application
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect rect);
 
-    private async Task CaptureWindowAndExitAsync(MainWindow win, string outPng)
+    private static void SaveHwndScreenshot(Window win, string path)
     {
-        await Task.Delay(1800);
+        var hwnd = new WindowInteropHelper(win).Handle;
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var r))
+        {
+            int w = Math.Max(10, r.Right - r.Left);
+            int h = Math.Max(10, r.Bottom - r.Top);
+            using var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+            using var g = System.Drawing.Graphics.FromImage(bmp);
+            g.CopyFromScreen(r.Left, r.Top, 0, 0, new System.Drawing.Size(w, h));
+            bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+    }
+
+    private async Task CaptureWindowAndExitAsync(MainWindow win, ConfigAndHistoryStore store, string outPng)
+    {
+        await Task.Delay(1400);
         await Dispatcher.InvokeAsync(() =>
         {
-            var hwnd = new WindowInteropHelper(win).Handle;
-            if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var r))
-            {
-                int w = Math.Max(10, r.Right - r.Left);
-                int h = Math.Max(10, r.Bottom - r.Top);
-                using var bmp = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                using var g = System.Drawing.Graphics.FromImage(bmp);
-                g.CopyFromScreen(r.Left, r.Top, 0, 0, new System.Drawing.Size(w, h));
-                bmp.Save(outPng, System.Drawing.Imaging.ImageFormat.Png);
-            }
-            win.Close();
-            Shutdown(0);
+            SaveHwndScreenshot(win, outPng);
+        });
+
+        // Also capture the redesigned dual-column & edge-collapsed floating widget!
+        Views.FloatingSpeedWindow? floatWin = null;
+        await Dispatcher.InvokeAsync(() =>
+        {
+            floatWin = new Views.FloatingSpeedWindow(store, () => { }, () => { });
+            floatWin.ForceVisualModeForPreview(Views.FloatingDockSide.None, collapsed: false);
+            floatWin.Left = 180;
+            floatWin.Top = 180;
+            floatWin.Show();
+            floatWin.UpdateMetrics(6615, 276, 32_641_751_449L, 1_224_065_679L);
+        });
+        await Task.Delay(450);
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (floatWin != null)
+                SaveHwndScreenshot(floatWin, outPng + ".float_expanded.png");
+            floatWin?.ForceVisualModeForPreview(Views.FloatingDockSide.Right, collapsed: true);
+        });
+        await Task.Delay(350);
+        await Dispatcher.InvokeAsync(() =>
+        {
+            if (floatWin != null)
+                SaveHwndScreenshot(floatWin, outPng + ".float_docked.png");
+            floatWin?.Close();
+            Environment.Exit(0);
         });
     }
 

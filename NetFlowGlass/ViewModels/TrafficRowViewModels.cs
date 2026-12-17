@@ -61,10 +61,24 @@ public sealed class RealtimeRowViewModel : ObservableObject
         AppKey = appKey;
     }
 
-    public string ExeName { get => _exeName; set => SetField(ref _exeName, value); }
+    public string ExeName
+    {
+        get => _exeName;
+        set
+        {
+            if (SetField(ref _exeName, value))
+            {
+                OnPropertyChanged(nameof(CanThrottle));
+                OnPropertyChanged(nameof(ShowCannotThrottleLabel));
+            }
+        }
+    }
     public string DisplayName { get => _displayName; set => SetField(ref _displayName, value); }
     public string ExePath { get => _exePath; set => SetField(ref _exePath, value); }
     public ImageSource? Icon { get => _icon; set => SetField(ref _icon, value); }
+
+    public bool CanThrottle => !FormatUtils.IsNonThrottlableKernelProcess(_exeName, AppKey);
+    public bool ShowCannotThrottleLabel => !CanThrottle;
 
     public AppCategory Category
     {
@@ -219,6 +233,9 @@ public sealed class HistoryRowViewModel : ObservableObject
     public string UploadText => FormatUtils.FormatBytes(UploadBytes);
     public string TotalText => FormatUtils.FormatBytes(TotalBytes);
 
+    public bool CanThrottle => !FormatUtils.IsNonThrottlableKernelProcess(ExeName, AppKey);
+    public bool ShowCannotThrottleLabel => !CanThrottle;
+
     private string _limitBadgeText = "";
     private bool _hasLimitBadge;
     private bool _isBlocked;
@@ -292,6 +309,8 @@ public sealed class ConnectionGroupViewModel : ObservableObject
     public required List<ConnectionDetailItem> Connections { get; init; }
 
     public string CountText => $"{Connections.Count}个";
+    public bool CanThrottle => !FormatUtils.IsNonThrottlableKernelProcess(ExeName, AppKey);
+    public bool ShowCannotThrottleLabel => !CanThrottle;
 
     public bool IsExpanded
     {
