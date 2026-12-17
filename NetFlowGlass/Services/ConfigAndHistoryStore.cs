@@ -112,6 +112,7 @@ public sealed class ConfigAndHistoryStore
                 FloatingTop = _settings.FloatingTop,
                 FloatingDockEdge = _settings.FloatingDockEdge,
                 FloatingPinExpanded = _settings.FloatingPinExpanded,
+                FloatingOpacity = _settings.FloatingOpacity <= 0 ? 0.86 : Math.Clamp(_settings.FloatingOpacity, 0.15, 1.0),
                 HideLocalConnections = _settings.HideLocalConnections,
                 MinimizeToTrayOnClose = _settings.MinimizeToTrayOnClose,
             };

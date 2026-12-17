@@ -1,226 +1,543 @@
 <Window x:Class="NetFlowGlass.Views.FloatingSpeedWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="网速悬浮窗"
-        Width="206"
-        Height="56"
+        Title="网速悬浮胶囊"
+        Width="252"
+        Height="120"
         WindowStyle="None"
+        AllowsTransparency="True"
         ResizeMode="NoResize"
         Topmost="True"
         ShowInTaskbar="False"
-        Background="Transparent"
-        MouseEnter="Window_MouseEnter"
-        MouseLeave="Window_MouseLeave"
-        MouseLeftButtonDown="Window_MouseLeftButtonDown"
-        MouseDoubleClick="Window_MouseDoubleClick">
+        Background="{x:Null}">
 
-    <Window.ContextMenu>
-        <ContextMenu>
-            <MenuItem Header="打开流量监控主界面" Click="OpenMain_Click" />
-            <MenuItem Header="切换白天 / 夜晚毛玻璃" Click="ToggleTheme_Click" />
-            <MenuItem x:Name="PinExpandedMenuItem"
-                      Header="贴边时保持展开（不自动折叠）"
-                      IsCheckable="True"
-                      Click="TogglePinExpanded_Click" />
-            <Separator />
-            <MenuItem Header="隐藏悬浮窗" Click="HideWidget_Click" />
-        </ContextMenu>
-    </Window.ContextMenu>
+    <Window.Resources>
+        <!-- Sleek Capsule Opacity Slider Style inside Right-Click ContextMenu -->
+        <Style x:Key="CapsuleOpacitySliderThumb" TargetType="Thumb">
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="OverridesDefaultStyle" Value="True" />
+            <Setter Property="Width" Value="14" />
+            <Setter Property="Height" Value="14" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Border x:Name="ThumbCircle"
+                                CornerRadius="7"
+                                Background="{DynamicResource AccentBrush}"
+                                BorderBrush="#DDFFFFFF"
+                                BorderThickness="1.5" />
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="ThumbCircle" Property="Background" Value="{DynamicResource AccentHoverBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-    <Border x:Name="OuterGlassBorder"
-            Background="{DynamicResource WidgetTintBrush}"
-            BorderBrush="{DynamicResource GlassBorderBrush}"
-            BorderThickness="1"
-            Cursor="SizeAll"
-            ToolTip="拖拽到屏幕左/右/上边缘可自动磁吸折叠 · 鼠标悬停展开 · 双击打开主窗口">
-        <Grid>
-            <!-- =========================================================== -->
-            <!-- Mode 1: Expanded Dual-Column Capsule (Matches Reference 4)  -->
-            <!-- Left = Live Up/Down Speed | Right = Today Up/Down Total     -->
-            <!-- =========================================================== -->
-            <Grid x:Name="ExpandedPanel" Margin="11,6,11,6">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
+        <Style x:Key="CapsuleOpacitySliderStyle" TargetType="Slider">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="SnapsToDevicePixels" Value="True" />
+            <Setter Property="OverridesDefaultStyle" Value="True" />
+            <Setter Property="IsMoveToPointEnabled" Value="True" />
+            <Setter Property="Height" Value="20" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Slider">
+                        <Grid VerticalAlignment="Center" Background="Transparent">
+                            <Border Height="5"
+                                    CornerRadius="2.5"
+                                    VerticalAlignment="Center"
+                                    Background="{DynamicResource DividerBrush}" />
+                            <Track x:Name="PART_Track">
+                                <Track.DecreaseRepeatButton>
+                                    <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="5"
+                                                        CornerRadius="2.5"
+                                                        VerticalAlignment="Center"
+                                                        Background="{DynamicResource AccentBrush}" />
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.DecreaseRepeatButton>
+                                <Track.IncreaseRepeatButton>
+                                    <RepeatButton Command="Slider.IncreaseLarge" Focusable="False">
+                                        <RepeatButton.Template>
+                                            <ControlTemplate TargetType="RepeatButton">
+                                                <Border Height="5" Background="Transparent" />
+                                            </ControlTemplate>
+                                        </RepeatButton.Template>
+                                    </RepeatButton>
+                                </Track.IncreaseRepeatButton>
+                                <Track.Thumb>
+                                    <Thumb Style="{StaticResource CapsuleOpacitySliderThumb}" />
+                                </Track.Thumb>
+                            </Track>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
 
-                <!-- Left Column: Live Upload & Download Speed -->
-                <Grid Grid.Column="0" VerticalAlignment="Center">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="21" />
-                        <RowDefinition Height="21" />
-                    </Grid.RowDefinitions>
-
-                    <!-- Live Upload Row: [▲] 0.27KB -->
-                    <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="15"
-                                Height="15"
-                                CornerRadius="3.5"
-                                BorderBrush="{DynamicResource WidgetIconBrush}"
-                                BorderThickness="1.2"
-                                Margin="0,0,6,0"
-                                VerticalAlignment="Center">
-                            <Path Data="M 4.5,2.2 L 8.2,8.4 L 0.8,8.4 Z"
-                                  Fill="{DynamicResource WidgetIconBrush}"
-                                  Stretch="Uniform"
-                                  Margin="2.2" />
+        <!-- Compact Quick-Preset Pill Button inside ContextMenu -->
+        <Style x:Key="OpacityPresetButtonStyle" TargetType="Button">
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Background" Value="{DynamicResource SurfaceCardBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource SecondaryTextBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource GlassBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="Padding" Value="6,2" />
+            <Setter Property="Margin" Value="0,0,4,0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
                         </Border>
-                        <TextBlock x:Name="LiveUpText"
-                                   Text="0.0KB"
-                                   FontFamily="Consolas, Microsoft YaHei UI"
-                                   FontSize="13"
-                                   FontWeight="SemiBold"
-                                   VerticalAlignment="Center"
-                                   Foreground="{DynamicResource WidgetSpeedBrush}" />
-                    </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="{DynamicResource AccentSoftBgBrush}" />
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource PrimaryTextBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
 
-                    <!-- Live Download Row: [▼] 6.46KB -->
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="15"
-                                Height="15"
-                                CornerRadius="3.5"
-                                BorderBrush="{DynamicResource WidgetIconBrush}"
-                                BorderThickness="1.2"
-                                Margin="0,0,6,0"
-                                VerticalAlignment="Center">
-                            <Path Data="M 0.8,2.2 L 8.2,2.2 L 4.5,8.4 Z"
-                                  Fill="{DynamicResource WidgetIconBrush}"
-                                  Stretch="Uniform"
-                                  Margin="2.2" />
+    <!-- Outer Canvas: Null background ensures 100% mouse click-through outside the capsule! -->
+    <Grid x:Name="RootCanvas" Background="{x:Null}">
+        <Grid x:Name="CapsuleRoot"
+              Width="228"
+              Height="56"
+              Margin="12,10,12,10"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Center"
+              Cursor="SizeAll"
+              SizeChanged="CapsuleRoot_SizeChanged"
+              MouseEnter="CapsuleRoot_MouseEnter"
+              MouseLeave="CapsuleRoot_MouseLeave"
+              MouseLeftButtonDown="CapsuleRoot_MouseLeftButtonDown"
+              ToolTip="拖到屏幕左/右边缘自动折叠为竖立胶囊 · 悬停平滑展开为大号双舱胶囊 · 右键调节透明度 · 双击打开主窗口">
+
+            <Grid.ContextMenu>
+                <ContextMenu x:Name="CapsuleContextMenu"
+                             Opened="CapsuleContextMenu_Opened"
+                             Closed="CapsuleContextMenu_Closed">
+                    <!-- Interactive Live Opacity Slider Card (Stays open while dragging!) -->
+                    <MenuItem StaysOpenOnClick="True" Focusable="False">
+                        <MenuItem.Template>
+                            <ControlTemplate TargetType="MenuItem">
+                                <Border Padding="10,7,10,6"
+                                        CornerRadius="6"
+                                        Background="Transparent">
+                                    <ContentPresenter ContentSource="Header" />
+                                </Border>
+                            </ControlTemplate>
+                        </MenuItem.Template>
+                        <MenuItem.Header>
+                            <StackPanel Width="194">
+                                <Grid Margin="0,0,0,5">
+                                    <TextBlock Text="胶囊外壳透明度"
+                                               FontSize="12"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource SecondaryTextBrush}" />
+                                    <TextBlock x:Name="OpacityValueText"
+                                               Text="88%"
+                                               FontSize="12"
+                                               FontWeight="Bold"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               Foreground="{DynamicResource AccentBrush}" />
+                                </Grid>
+
+                                <Slider x:Name="OpacitySlider"
+                                        Minimum="15"
+                                        Maximum="100"
+                                        Value="88"
+                                        SmallChange="1"
+                                        LargeChange="5"
+                                        Style="{StaticResource CapsuleOpacitySliderStyle}"
+                                        ValueChanged="OpacitySlider_ValueChanged" />
+
+                                <StackPanel Orientation="Horizontal" Margin="0,6,0,2">
+                                    <Button Content="25%" Tag="0.25" Style="{StaticResource OpacityPresetButtonStyle}" Click="OpacityPreset_Click" />
+                                    <Button Content="50%" Tag="0.50" Style="{StaticResource OpacityPresetButtonStyle}" Click="OpacityPreset_Click" />
+                                    <Button Content="75%" Tag="0.75" Style="{StaticResource OpacityPresetButtonStyle}" Click="OpacityPreset_Click" />
+                                    <Button Content="88%" Tag="0.88" Style="{StaticResource OpacityPresetButtonStyle}" Click="OpacityPreset_Click" />
+                                    <Button Content="100%" Tag="1.00" Margin="0" Style="{StaticResource OpacityPresetButtonStyle}" Click="OpacityPreset_Click" />
+                                </StackPanel>
+                            </StackPanel>
+                        </MenuItem.Header>
+                    </MenuItem>
+
+                    <Separator />
+                    <MenuItem Header="打开流量监控主界面" Click="OpenMain_Click" />
+                    <MenuItem Header="切换白天 / 夜晚胶囊质感" Click="ToggleTheme_Click" />
+                    <MenuItem x:Name="PinExpandedMenuItem"
+                              Header="贴边时保持大胶囊展开"
+                              IsCheckable="True"
+                              Click="TogglePinExpanded_Click" />
+                    <Separator />
+                    <MenuItem Header="隐藏桌面悬浮胶囊" Click="HideWidget_Click" />
+                </ContextMenu>
+            </Grid.ContextMenu>
+
+            <!-- =================================================================== -->
+            <!-- Layer 1: 3D Translucent Capsule Shell & Shadow (Opacity Adjustable) -->
+            <!-- Separated from text layer so ClearType/vector text stays razor-sharp -->
+            <!-- =================================================================== -->
+            <Grid x:Name="ShellVisualLayer" Opacity="0.88">
+                <Grid.Effect>
+                    <DropShadowEffect x:Name="CapsuleDropShadow"
+                                      Color="#000000"
+                                      BlurRadius="11"
+                                      ShadowDepth="2.5"
+                                      Direction="270"
+                                      Opacity="0.26" />
+                </Grid.Effect>
+
+                <Grid x:Name="ShellClipGrid">
+                    <!-- ========================================================= -->
+                    <!-- Shell A: Horizontal Dual-Chamber Capsule (Expanded Mode)  -->
+                    <!-- ========================================================= -->
+                    <Grid x:Name="HorizontalShellGroup">
+                        <Grid x:Name="DualChamberShellGrid">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="1.02*" />
+                                <ColumnDefinition Width="5.5" />
+                                <ColumnDefinition Width="0.98*" />
+                            </Grid.ColumnDefinitions>
+
+                            <Border x:Name="LeftCapChamberBorder" Grid.Column="0" />
+                            <Border x:Name="CapsuleOverlapRingBorder" Grid.Column="1" BorderThickness="0.8,0,1,0" />
+                            <Border x:Name="RightCrystalChamberBorder" Grid.Column="2" />
+                        </Grid>
+
+                        <Border x:Name="BottomCylinderShadeBorder"
+                                VerticalAlignment="Bottom"
+                                Height="17"
+                                IsHitTestVisible="False" />
+
+                        <Border x:Name="TopSpecularHighlightBorder"
+                                VerticalAlignment="Top"
+                                Height="13"
+                                Margin="17,3,17,0"
+                                CornerRadius="6.5"
+                                IsHitTestVisible="False">
+                            <Border.OpacityMask>
+                                <LinearGradientBrush StartPoint="0,0.5" EndPoint="1,0.5">
+                                    <GradientStop Color="#00FFFFFF" Offset="0.00" />
+                                    <GradientStop Color="#E6FFFFFF" Offset="0.16" />
+                                    <GradientStop Color="#FFFFFFFF" Offset="0.50" />
+                                    <GradientStop Color="#E6FFFFFF" Offset="0.84" />
+                                    <GradientStop Color="#00FFFFFF" Offset="1.00" />
+                                </LinearGradientBrush>
+                            </Border.OpacityMask>
                         </Border>
-                        <TextBlock x:Name="LiveDownText"
-                                   Text="0.0KB"
-                                   FontFamily="Consolas, Microsoft YaHei UI"
-                                   FontSize="13"
-                                   FontWeight="SemiBold"
-                                   VerticalAlignment="Center"
-                                   Foreground="{DynamicResource WidgetSpeedBrush}" />
-                    </StackPanel>
+                    </Grid>
+
+                    <!-- ========================================================= -->
+                    <!-- Shell B: Upright Vertical Two-Piece Capsule (Side Docked) -->
+                    <!-- Upper Pearl Cap + Horizontal Waist Ring + Lower Crystal   -->
+                    <!-- ========================================================= -->
+                    <Grid x:Name="VerticalShellGroup" Opacity="0">
+                        <Grid>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="1*" />
+                                <RowDefinition Height="4.5" />
+                                <RowDefinition Height="1*" />
+                            </Grid.RowDefinitions>
+
+                            <!-- Upper Vertical Capsule Cap (Pearlescent) -->
+                            <Border x:Name="VertUpperCapBorder" Grid.Row="0" />
+
+                            <!-- Horizontal Interlocking Capsule Waist Sleeve Ring -->
+                            <Border x:Name="VertWaistRingBorder"
+                                    Grid.Row="1"
+                                    BorderThickness="0,0.8,0,1" />
+
+                            <!-- Lower Vertical Capsule Body (Clearer Translucent Crystal) -->
+                            <Border x:Name="VertLowerCrystalBorder" Grid.Row="2" />
+                        </Grid>
+
+                        <!-- Right-side 3D Cylindrical Shading on Upright Capsule -->
+                        <Border x:Name="VertRightCylinderShadeBorder"
+                                HorizontalAlignment="Right"
+                                Width="13"
+                                IsHitTestVisible="False" />
+
+                        <!-- Left-side Vertical Curved Specular Dome Reflection -->
+                        <Border x:Name="VertLeftSpecularBorder"
+                                HorizontalAlignment="Left"
+                                Width="11"
+                                Margin="3.5,14,0,14"
+                                CornerRadius="5.5"
+                                IsHitTestVisible="False">
+                            <Border.OpacityMask>
+                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                                    <GradientStop Color="#00FFFFFF" Offset="0.00" />
+                                    <GradientStop Color="#E6FFFFFF" Offset="0.18" />
+                                    <GradientStop Color="#FFFFFFFF" Offset="0.50" />
+                                    <GradientStop Color="#E6FFFFFF" Offset="0.82" />
+                                    <GradientStop Color="#00FFFFFF" Offset="1.00" />
+                                </LinearGradientBrush>
+                            </Border.OpacityMask>
+                        </Border>
+                    </Grid>
+
+                    <!-- ========================================================= -->
+                    <!-- Shell C: Compact Horizontal Mini-Capsule (Top Edge Docked)-->
+                    <!-- ========================================================= -->
+                    <Grid x:Name="TopCollapsedShellGroup" Opacity="0">
+                        <Border x:Name="CollapsedTopUnifiedBorder" />
+                        <Border x:Name="TopMiniSpecularBorder"
+                                VerticalAlignment="Top"
+                                Height="10"
+                                Margin="14,2.5,14,0"
+                                CornerRadius="5"
+                                IsHitTestVisible="False" />
+                    </Grid>
                 </Grid>
 
-                <!-- Center Subtle Vertical Divider -->
-                <Border Grid.Column="1"
-                        Width="1"
-                        Margin="7,4"
-                        Background="{DynamicResource DividerBrush}" />
-
-                <!-- Right Column: Today's Cumulative Upload & Download (Resets at 00:00) -->
-                <Grid Grid.Column="2" VerticalAlignment="Center">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="21" />
-                        <RowDefinition Height="21" />
-                    </Grid.RowDefinitions>
-
-                    <!-- Today Upload Total Row: [⏫] 1.14GB -->
-                    <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="15"
-                                Height="15"
-                                CornerRadius="3.5"
-                                BorderBrush="{DynamicResource WidgetIconBrush}"
-                                BorderThickness="1.2"
-                                Margin="0,0,6,0"
-                                VerticalAlignment="Center">
-                            <Path Data="M 4.5,0.6 L 8.0,4.8 L 1.0,4.8 Z M 4.5,5.0 L 8.0,9.2 L 1.0,9.2 Z"
-                                  Fill="{DynamicResource WidgetIconBrush}"
-                                  Stretch="Uniform"
-                                  Margin="2.0" />
-                        </Border>
-                        <TextBlock x:Name="TodayUpText"
-                                   Text="0.0KB"
-                                   FontFamily="Consolas, Microsoft YaHei UI"
-                                   FontSize="13"
-                                   FontWeight="SemiBold"
-                                   VerticalAlignment="Center"
-                                   Foreground="{DynamicResource WidgetTotalBrush}" />
-                    </StackPanel>
-
-                    <!-- Today Download Total Row: [⏬] 30.4GB -->
-                    <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="15"
-                                Height="15"
-                                CornerRadius="3.5"
-                                BorderBrush="{DynamicResource WidgetIconBrush}"
-                                BorderThickness="1.2"
-                                Margin="0,0,6,0"
-                                VerticalAlignment="Center">
-                            <Path Data="M 1.0,0.6 L 8.0,0.6 L 4.5,4.8 Z M 1.0,5.0 L 8.0,5.0 L 4.5,9.2 Z"
-                                  Fill="{DynamicResource WidgetIconBrush}"
-                                  Stretch="Uniform"
-                                  Margin="2.0" />
-                        </Border>
-                        <TextBlock x:Name="TodayDownText"
-                                   Text="0.0KB"
-                                   FontFamily="Consolas, Microsoft YaHei UI"
-                                   FontSize="13"
-                                   FontWeight="SemiBold"
-                                   VerticalAlignment="Center"
-                                   Foreground="{DynamicResource WidgetTotalBrush}" />
-                    </StackPanel>
-                </Grid>
+                <!-- Crisp Outer Glass Capsule Rim -->
+                <Border x:Name="OuterCapsuleRimBorder"
+                        CornerRadius="28"
+                        BorderThickness="1.2"
+                        IsHitTestVisible="False" />
             </Grid>
 
-            <!-- =========================================================== -->
-            <!-- Mode 2A: Collapsed Left/Right Edge Pill (Readable Numbers!) -->
-            <!-- =========================================================== -->
-            <Grid x:Name="CollapsedSidePanel" Visibility="Collapsed">
-                <Border x:Name="SideAccentBar"
-                        Width="3"
-                        HorizontalAlignment="Left"
-                        CornerRadius="1.5"
-                        Margin="0,7"
-                        Background="{DynamicResource DownSpeedBrush}" />
-                <StackPanel VerticalAlignment="Center" Margin="8,3,6,3">
-                    <StackPanel Orientation="Horizontal">
-                        <TextBlock Text="↑ " FontSize="11" FontWeight="Bold" Foreground="{DynamicResource UpSpeedBrush}" />
+            <!-- =================================================================== -->
+            <!-- Layer 2: Clipped Foreground Metrics Layer (Always Crisp & Readable) -->
+            <!-- =================================================================== -->
+            <Grid x:Name="ContentClipGrid">
+                <!-- Sub-1% alpha hit surface ONLY inside the capsule pill silhouette -->
+                <Border x:Name="HitSurfaceBorder"
+                        CornerRadius="28"
+                        Background="#01FFFFFF" />
+
+                <!-- Mode 1: Expanded Large Dual-Chamber Horizontal Capsule -->
+                <!-- Left Cap = Live Up/Down Speed | Right Body = Today Up/Down Total (00:00 Reset) -->
+                <Grid x:Name="ExpandedPanel" Margin="16,7,15,7">
+                    <Grid.RenderTransform>
+                        <TranslateTransform x:Name="ExpandedSlideTransform" X="0" />
+                    </Grid.RenderTransform>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1.02*" />
+                        <ColumnDefinition Width="5.5" />
+                        <ColumnDefinition Width="0.98*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Chamber: Live Upload & Download Speed -->
+                    <Grid Grid.Column="0" VerticalAlignment="Center" Margin="1,0,4,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="20" />
+                            <RowDefinition Height="20" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Live Upload: [▲] 2.56KB -->
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="14.5"
+                                    Height="14.5"
+                                    CornerRadius="4"
+                                    BorderBrush="{DynamicResource WidgetIconBrush}"
+                                    BorderThickness="1.2"
+                                    Margin="0,0,5.5,0"
+                                    VerticalAlignment="Center">
+                                <Path Data="M 4.5,2.2 L 8.2,8.4 L 0.8,8.4 Z"
+                                      Fill="{DynamicResource WidgetIconBrush}"
+                                      Stretch="Uniform"
+                                      Margin="2.1" />
+                            </Border>
+                            <TextBlock x:Name="LiveUpText"
+                                       Text="0.0KB"
+                                       FontFamily="Consolas, Microsoft YaHei UI"
+                                       FontSize="12.8"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource WidgetSpeedBrush}" />
+                        </StackPanel>
+
+                        <!-- Live Download: [▼] 7.41KB -->
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="14.5"
+                                    Height="14.5"
+                                    CornerRadius="4"
+                                    BorderBrush="{DynamicResource WidgetIconBrush}"
+                                    BorderThickness="1.2"
+                                    Margin="0,0,5.5,0"
+                                    VerticalAlignment="Center">
+                                <Path Data="M 0.8,2.2 L 8.2,2.2 L 4.5,8.4 Z"
+                                      Fill="{DynamicResource WidgetIconBrush}"
+                                      Stretch="Uniform"
+                                      Margin="2.1" />
+                            </Border>
+                            <TextBlock x:Name="LiveDownText"
+                                       Text="0.0KB"
+                                       FontFamily="Consolas, Microsoft YaHei UI"
+                                       FontSize="12.8"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource WidgetSpeedBrush}" />
+                        </StackPanel>
+                    </Grid>
+
+                    <!-- Right Chamber: Today's Cumulative Upload & Download (Resets at 00:00) -->
+                    <Grid Grid.Column="2" VerticalAlignment="Center" Margin="6,0,0,0">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="20" />
+                            <RowDefinition Height="20" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Today Upload Total: [⏫] 408MB -->
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="14.5"
+                                    Height="14.5"
+                                    CornerRadius="4"
+                                    BorderBrush="{DynamicResource WidgetIconBrush}"
+                                    BorderThickness="1.2"
+                                    Margin="0,0,5.5,0"
+                                    VerticalAlignment="Center">
+                                <Path Data="M 4.5,0.6 L 8.0,4.8 L 1.0,4.8 Z M 4.5,5.0 L 8.0,9.2 L 1.0,9.2 Z"
+                                      Fill="{DynamicResource WidgetIconBrush}"
+                                      Stretch="Uniform"
+                                      Margin="1.9" />
+                            </Border>
+                            <TextBlock x:Name="TodayUpText"
+                                       Text="0.0KB"
+                                       FontFamily="Consolas, Microsoft YaHei UI"
+                                       FontSize="12.8"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource WidgetTotalBrush}" />
+                        </StackPanel>
+
+                        <!-- Today Download Total: [⏬] 175MB -->
+                        <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
+                            <Border Width="14.5"
+                                    Height="14.5"
+                                    CornerRadius="4"
+                                    BorderBrush="{DynamicResource WidgetIconBrush}"
+                                    BorderThickness="1.2"
+                                    Margin="0,0,5.5,0"
+                                    VerticalAlignment="Center">
+                                <Path Data="M 1.0,0.6 L 8.0,0.6 L 4.5,4.8 Z M 1.0,5.0 L 8.0,5.0 L 4.5,9.2 Z"
+                                      Fill="{DynamicResource WidgetIconBrush}"
+                                      Stretch="Uniform"
+                                      Margin="1.9" />
+                            </Border>
+                            <TextBlock x:Name="TodayDownText"
+                                       Text="0.0KB"
+                                       FontFamily="Consolas, Microsoft YaHei UI"
+                                       FontSize="12.8"
+                                       FontWeight="Bold"
+                                       VerticalAlignment="Center"
+                                       Foreground="{DynamicResource WidgetTotalBrush}" />
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+
+                <!-- Mode 2A: Upright Vertical Standing Capsule for Left/Right Edge (NO green bar!) -->
+                <!-- Upper Cap = ↑ Upload Speed | Lower Body = ↓ Download Speed                     -->
+                <Grid x:Name="CollapsedSidePanel"
+                      Opacity="0"
+                      IsHitTestVisible="False">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="1*" />
+                        <RowDefinition Height="4.5" />
+                        <RowDefinition Height="1*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Upper Chamber: Upload -->
+                    <StackPanel Grid.Row="0"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="Center"
+                                Margin="0,4,0,1">
+                        <TextBlock Text="▲"
+                                   FontSize="8.5"
+                                   HorizontalAlignment="Center"
+                                   Foreground="{DynamicResource UpSpeedBrush}" />
                         <TextBlock x:Name="DockSideUpText"
                                    Text="0B"
+                                   Margin="0,1,0,0"
+                                   HorizontalAlignment="Center"
                                    FontFamily="Consolas, Microsoft YaHei UI"
-                                   FontSize="11.5"
-                                   FontWeight="SemiBold"
+                                   FontSize="11.2"
+                                   FontWeight="Bold"
                                    Foreground="{DynamicResource UpSpeedBrush}" />
                     </StackPanel>
-                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
-                        <TextBlock Text="↓ " FontSize="11" FontWeight="Bold" Foreground="{DynamicResource WidgetSpeedBrush}" />
+
+                    <!-- Lower Chamber: Download -->
+                    <StackPanel Grid.Row="2"
+                                VerticalAlignment="Center"
+                                HorizontalAlignment="Center"
+                                Margin="0,1,0,4">
                         <TextBlock x:Name="DockSideDownText"
                                    Text="0B"
+                                   HorizontalAlignment="Center"
                                    FontFamily="Consolas, Microsoft YaHei UI"
-                                   FontSize="11.5"
-                                   FontWeight="SemiBold"
+                                   FontSize="11.2"
+                                   FontWeight="Bold"
+                                   Foreground="{DynamicResource WidgetSpeedBrush}" />
+                        <TextBlock Text="▼"
+                                   FontSize="8.5"
+                                   Margin="0,1,0,0"
+                                   HorizontalAlignment="Center"
                                    Foreground="{DynamicResource WidgetSpeedBrush}" />
                     </StackPanel>
-                </StackPanel>
-            </Grid>
+                </Grid>
 
-            <!-- =========================================================== -->
-            <!-- Mode 2B: Collapsed Top Edge Pill (Readable Horizontal!)     -->
-            <!-- =========================================================== -->
-            <Grid x:Name="CollapsedTopPanel" Visibility="Collapsed">
-                <Border Height="2.5"
-                        VerticalAlignment="Bottom"
-                        CornerRadius="1.5"
-                        Margin="10,0"
-                        Background="{DynamicResource DownSpeedBrush}" />
-                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="8,0">
-                    <TextBlock Text="↑ " FontSize="11" FontWeight="Bold" VerticalAlignment="Center" Foreground="{DynamicResource UpSpeedBrush}" />
-                    <TextBlock x:Name="DockTopUpText"
-                               Text="0B"
-                               MinWidth="40"
-                               FontFamily="Consolas, Microsoft YaHei UI"
-                               FontSize="11.5"
-                               FontWeight="SemiBold"
-                               VerticalAlignment="Center"
-                               Foreground="{DynamicResource UpSpeedBrush}" />
-                    <TextBlock Text="  ↓ " FontSize="11" FontWeight="Bold" VerticalAlignment="Center" Foreground="{DynamicResource WidgetSpeedBrush}" />
-                    <TextBlock x:Name="DockTopDownText"
-                               Text="0B"
-                               FontFamily="Consolas, Microsoft YaHei UI"
-                               FontSize="11.5"
-                               FontWeight="SemiBold"
-                               VerticalAlignment="Center"
-                               Foreground="{DynamicResource WidgetSpeedBrush}" />
-                </StackPanel>
+                <!-- Mode 2B: Collapsed Top Edge Mini-Capsule (NO green dot/bar!) -->
+                <Grid x:Name="CollapsedTopPanel"
+                      Opacity="0"
+                      IsHitTestVisible="False">
+                    <StackPanel Orientation="Horizontal"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Margin="14,0">
+                        <TextBlock Text="↑ "
+                                   FontSize="11"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource UpSpeedBrush}" />
+                        <TextBlock x:Name="DockTopUpText"
+                                   Text="0B"
+                                   MinWidth="38"
+                                   FontFamily="Consolas, Microsoft YaHei UI"
+                                   FontSize="11.8"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource UpSpeedBrush}" />
+                        <TextBlock Text="  ↓ "
+                                   FontSize="11"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource WidgetSpeedBrush}" />
+                        <TextBlock x:Name="DockTopDownText"
+                                   Text="0B"
+                                   FontFamily="Consolas, Microsoft YaHei UI"
+                                   FontSize="11.8"
+                                   FontWeight="Bold"
+                                   VerticalAlignment="Center"
+                                   Foreground="{DynamicResource WidgetSpeedBrush}" />
+                    </StackPanel>
+                </Grid>
             </Grid>
         </Grid>
-    </Border>
+    </Grid>
 </Window>

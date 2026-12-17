@@ -88,8 +88,13 @@ public static class ThemeManager
 
         foreach (Window win in Application.Current.Windows)
         {
-            bool small = win is Views.FloatingSpeedWindow;
-            DwmBackdropHelper.ApplyFrostedGlass(win, isDark, small);
+            if (Equals(win.Tag, "SkipGlass")) continue;
+            if (win is Views.FloatingSpeedWindow floatWin)
+            {
+                floatWin.ApplyCapsuleTheme(isDark);
+                continue;
+            }
+            DwmBackdropHelper.ApplyFrostedGlass(win, isDark, smallCorners: false);
         }
     }
 

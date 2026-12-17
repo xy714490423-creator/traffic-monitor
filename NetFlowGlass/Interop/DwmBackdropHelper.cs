@@ -22,17 +22,12 @@ public static class DwmBackdropHelper
     private const uint SWP_NOACTIVATE = 0x0010;
     private const uint SWP_FRAMECHANGED = 0x0020;
 
+    private const int WM_GETMINMAXINFO = 0x0024;
     private const int WM_NCCALCSIZE = 0x0083;
-    private const int WM_NCHITTEST = 0x0084;
-
-    private const int HTLEFT = 10;
-    private const int HTRIGHT = 11;
-    private const int HTTOP = 12;
-    private const int HTTOPLEFT = 13;
-    private const int HTTOPRIGHT = 14;
-    private const int HTBOTTOM = 15;
-    private const int HTBOTTOMLEFT = 16;
-    private const int HTBOTTOMRIGHT = 17;
+    private const int WM_SETCURSOR = 0x0020;
+    private const int WM_LBUTTONDOWN = 0x0201;
+    private const int WM_MOUSEMOVE = 0x0200;
+    private const int WM_LBUTTONUP = 0x0202;
 
     private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
 
@@ -45,7 +40,16 @@ public static class DwmBackdropHelper
     private const int DWMWCP_ROUNDSMALL = 3;
     private const int DWMSBT_TRANSIENTWINDOW = 3;
 
-    private static readonly HashSet<IntPtr> HookedHandles = new();
+    private static readonly Dictionary<IntPtr, ResizeDragState> HookedWindows = new();
+
+    private sealed class ResizeDragState
+    {
+        public required Window Window;
+        public required bool CanResize;
+        public int ActiveEdge; // 0 = none, 1..8 = edge/corner
+        public POINT StartMouseScreen;
+        public RECT StartWinRect;
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct MARGINS
@@ -57,21 +61,29 @@ public static class DwmBackdropHelper
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MINMAXINFO
+    {
+        public POINT ptReserved;
+        public POINT ptMaxSize;
+        public POINT ptMaxPosition;
+        public POINT ptMinTrackSize;
+        public POINT ptMaxTrackSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct RECT
     {
         public int Left;
         public int Top;
         public int Right;
         public int Bottom;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct NCCALCSIZE_PARAMS
-    {
-        public RECT rgrc0;
-        public RECT rgrc1;
-        public RECT rgrc2;
-        public IntPtr lppos;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -99,6 +111,17 @@ public static class DwmBackdropHelper
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCapture(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool IsZoomed(IntPtr hWnd);
 
     [DllImport("user32.dll")]
@@ -107,6 +130,12 @@ public static class DwmBackdropHelper
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr LoadCursor(IntPtr hInstance, IntPtr lpCursorName);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr hCursor);
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -118,7 +147,14 @@ public static class DwmBackdropHelper
     {
         if (e.ChangedButton != MouseButton.Left) return;
 
-        // Ignore clicks originating inside interactive buttons/inputs
+        // If cursor is on the 6px outer resize perimeter, let the resize handler own it
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd != IntPtr.Zero && HookedWindows.TryGetValue(hwnd, out var st) && st.CanResize && !IsZoomed(hwnd))
+        {
+            if (GetCursorPos(out var pt) && DetectResizeZone(hwnd, pt) != 0)
+                return;
+        }
+
         if (e.OriginalSource is DependencyObject dep)
         {
             DependencyObject? cur = dep;
@@ -160,22 +196,27 @@ public static class DwmBackdropHelper
                 source.CompositionTarget.BackgroundColor = Colors.Transparent;
             }
 
-            if (HookedHandles.Add(hwnd))
+            if (!HookedWindows.ContainsKey(hwnd))
             {
-                window.Closed += (_, _) => HookedHandles.Remove(hwnd);
-                source.AddHook((IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
-                    CustomChromeWndProc(h, msg, wParam, lParam, canResize, ref handled));
+                var state = new ResizeDragState
+                {
+                    Window = window,
+                    CanResize = canResize,
+                };
+                HookedWindows[hwnd] = state;
+                window.Closed += (_, _) => HookedWindows.Remove(hwnd);
 
-                // Strip WS_CAPTION and WS_SYSMENU completely so Win11 DWM never paints a 30px top caption grey strip!
+                source.AddHook((IntPtr h, int msg, IntPtr wParam, IntPtr lParam, ref bool handled) =>
+                    CustomChromeWndProc(h, msg, wParam, lParam, state, ref handled));
+
+                // Strip WS_CAPTION, WS_SYSMENU, AND WS_THICKFRAME!
+                // Win11 udwm.dll paints a 4-sided (7, 30, 7, 7) non-client frame box on DWMSBT_TRANSIENTWINDOW
+                // whenever WS_THICKFRAME is set. Stripping WS_THICKFRAME makes the frosted glass 100% edge-to-edge uniform!
                 int style = GetWindowLong(hwnd, GWL_STYLE);
-                int newStyle = style & ~(WS_CAPTION | WS_SYSMENU);
+                int newStyle = style & ~(WS_CAPTION | WS_SYSMENU | WS_THICKFRAME);
                 if (canResize)
                 {
-                    newStyle |= WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
-                }
-                else
-                {
-                    newStyle &= ~WS_THICKFRAME;
+                    newStyle |= WS_MINIMIZEBOX | WS_MAXIMIZEBOX;
                 }
 
                 SetWindowLong(hwnd, GWL_STYLE, newStyle);
@@ -193,63 +234,149 @@ public static class DwmBackdropHelper
         int cornerPref = smallCorners ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
         DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
 
-        int backdrop = DWMSBT_TRANSIENTWINDOW; // True Win11 Frosted Acrylic Glass
+        int backdrop = DWMSBT_TRANSIENTWINDOW;
         DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
 
         int borderColor = isDarkMode ? 0x00443B32 : 0x00DFD5C8;
         DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref borderColor, sizeof(int));
     }
 
-    private static IntPtr CustomChromeWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, bool canResize, ref bool handled)
+    // 1=L, 2=R, 3=T, 4=TL, 5=TR, 6=B, 7=BL, 8=BR
+    private static int DetectResizeZone(IntPtr hwnd, POINT pt)
+    {
+        if (!GetWindowRect(hwnd, out var rc)) return 0;
+        const int grip = 7;
+        const int corner = 14;
+
+        bool left = pt.X >= rc.Left && pt.X < rc.Left + grip;
+        bool right = pt.X <= rc.Right && pt.X > rc.Right - grip;
+        bool top = pt.Y >= rc.Top && pt.Y < rc.Top + grip;
+        bool bottom = pt.Y <= rc.Bottom && pt.Y > rc.Bottom - grip;
+
+        bool cLeft = pt.X >= rc.Left && pt.X < rc.Left + corner;
+        bool cRight = pt.X <= rc.Right && pt.X > rc.Right - corner;
+        bool cTop = pt.Y >= rc.Top && pt.Y < rc.Top + corner;
+        bool cBottom = pt.Y <= rc.Bottom && pt.Y > rc.Bottom - corner;
+
+        if ((top && cLeft) || (left && cTop)) return 4;
+        if ((top && cRight) || (right && cTop)) return 5;
+        if ((bottom && cLeft) || (left && cBottom)) return 7;
+        if ((bottom && cRight) || (right && cBottom)) return 8;
+        if (left) return 1;
+        if (right) return 2;
+        if (top) return 3;
+        if (bottom) return 6;
+        return 0;
+    }
+
+    private static IntPtr GetResizeCursor(int zone)
+    {
+        int idc = zone switch
+        {
+            1 or 2 => 32644, // IDC_SIZEWE
+            3 or 6 => 32645, // IDC_SIZENS
+            4 or 8 => 32642, // IDC_SIZENWSE
+            5 or 7 => 32643, // IDC_SIZENESW
+            _ => 0,
+        };
+        return idc != 0 ? LoadCursor(IntPtr.Zero, new IntPtr(idc)) : IntPtr.Zero;
+    }
+
+    private static IntPtr CustomChromeWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ResizeDragState state, ref bool handled)
     {
         if (msg == WM_NCCALCSIZE && wParam != IntPtr.Zero)
         {
-            if (IsZoomed(hwnd))
-            {
-                var nccsp = Marshal.PtrToStructure<NCCALCSIZE_PARAMS>(lParam);
-                IntPtr hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
-                var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
-                if (hMon != IntPtr.Zero && GetMonitorInfo(hMon, ref mi))
-                {
-                    nccsp.rgrc0 = mi.rcWork;
-                    Marshal.StructureToPtr(nccsp, lParam, fDeleteOld: false);
-                }
-            }
-            // Returning 0 with handled = true makes 100% of the window client area (0px top non-client grey bar!)
             handled = true;
             return IntPtr.Zero;
         }
 
-        if (msg == WM_NCHITTEST && canResize && !IsZoomed(hwnd))
+        if (msg == WM_GETMINMAXINFO)
         {
-            if (GetWindowRect(hwnd, out var rc))
+            IntPtr hMon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+            var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+            if (hMon != IntPtr.Zero && GetMonitorInfo(hMon, ref mi))
             {
-                long lp = lParam.ToInt64();
-                int x = (short)(lp & 0xFFFF);
-                int y = (short)((lp >> 16) & 0xFFFF);
-
-                const int grip = 7;
-                const int corner = 14;
-
-                bool left = x >= rc.Left && x < rc.Left + grip;
-                bool right = x <= rc.Right && x > rc.Right - grip;
-                bool top = y >= rc.Top && y < rc.Top + grip;
-                bool bottom = y <= rc.Bottom && y > rc.Bottom - grip;
-
-                bool cLeft = x >= rc.Left && x < rc.Left + corner;
-                bool cRight = x <= rc.Right && x > rc.Right - corner;
-                bool cTop = y >= rc.Top && y < rc.Top + corner;
-                bool cBottom = y <= rc.Bottom && y > rc.Bottom - corner;
-
-                if ((top && cLeft) || (left && cTop)) { handled = true; return new IntPtr(HTTOPLEFT); }
-                if ((top && cRight) || (right && cTop)) { handled = true; return new IntPtr(HTTOPRIGHT); }
-                if ((bottom && cLeft) || (left && cBottom)) { handled = true; return new IntPtr(HTBOTTOMLEFT); }
-                if ((bottom && cRight) || (right && cBottom)) { handled = true; return new IntPtr(HTBOTTOMRIGHT); }
-                if (left) { handled = true; return new IntPtr(HTLEFT); }
-                if (right) { handled = true; return new IntPtr(HTRIGHT); }
-                if (top) { handled = true; return new IntPtr(HTTOP); }
-                if (bottom) { handled = true; return new IntPtr(HTBOTTOM); }
+                var mmi = Marshal.PtrToStructure<MINMAXINFO>(lParam);
+                mmi.ptMaxPosition.X = Math.Abs(mi.rcWork.Left - mi.rcMonitor.Left);
+                mmi.ptMaxPosition.Y = Math.Abs(mi.rcWork.Top - mi.rcMonitor.Top);
+                mmi.ptMaxSize.X = Math.Abs(mi.rcWork.Right - mi.rcWork.Left);
+                mmi.ptMaxSize.Y = Math.Abs(mi.rcWork.Bottom - mi.rcWork.Top);
+                Marshal.StructureToPtr(mmi, lParam, fDeleteOld: false);
             }
+            handled = true;
+            return IntPtr.Zero;
+        }
+
+        if (!state.CanResize || IsZoomed(hwnd))
+            return IntPtr.Zero;
+
+        if (msg == WM_SETCURSOR)
+        {
+            if (state.ActiveEdge != 0)
+            {
+                IntPtr cur = GetResizeCursor(state.ActiveEdge);
+                if (cur != IntPtr.Zero) { SetCursor(cur); handled = true; return new IntPtr(1); }
+            }
+            else if (GetCursorPos(out var pt))
+            {
+                int zone = DetectResizeZone(hwnd, pt);
+                if (zone != 0)
+                {
+                    IntPtr cur = GetResizeCursor(zone);
+                    if (cur != IntPtr.Zero) { SetCursor(cur); handled = true; return new IntPtr(1); }
+                }
+            }
+        }
+        else if (msg == WM_LBUTTONDOWN)
+        {
+            if (GetCursorPos(out var pt))
+            {
+                int zone = DetectResizeZone(hwnd, pt);
+                if (zone != 0 && GetWindowRect(hwnd, out var rc))
+                {
+                    state.ActiveEdge = zone;
+                    state.StartMouseScreen = pt;
+                    state.StartWinRect = rc;
+                    SetCapture(hwnd);
+                    IntPtr cur = GetResizeCursor(zone);
+                    if (cur != IntPtr.Zero) SetCursor(cur);
+                    handled = true;
+                    return IntPtr.Zero;
+                }
+            }
+        }
+        else if (msg == WM_MOUSEMOVE && state.ActiveEdge != 0)
+        {
+            if (GetCursorPos(out var pt))
+            {
+                var dpi = VisualTreeHelper.GetDpi(state.Window);
+                int minW = (int)Math.Round((state.Window.MinWidth > 0 ? state.Window.MinWidth : 360) * dpi.DpiScaleX);
+                int minH = (int)Math.Round((state.Window.MinHeight > 0 ? state.Window.MinHeight : 260) * dpi.DpiScaleY);
+
+                int dx = pt.X - state.StartMouseScreen.X;
+                int dy = pt.Y - state.StartMouseScreen.Y;
+                int l = state.StartWinRect.Left;
+                int t = state.StartWinRect.Top;
+                int r = state.StartWinRect.Right;
+                int b = state.StartWinRect.Bottom;
+
+                int z = state.ActiveEdge;
+                if (z is 1 or 4 or 7) l = Math.Min(r - minW, l + dx);
+                if (z is 2 or 5 or 8) r = Math.Max(l + minW, r + dx);
+                if (z is 3 or 4 or 5) t = Math.Min(b - minH, t + dy);
+                if (z is 6 or 7 or 8) b = Math.Max(t + minH, b + dy);
+
+                SetWindowPos(hwnd, IntPtr.Zero, l, t, r - l, b - t, SWP_NOZORDER | SWP_NOACTIVATE);
+                handled = true;
+                return IntPtr.Zero;
+            }
+        }
+        else if (msg == WM_LBUTTONUP && state.ActiveEdge != 0)
+        {
+            state.ActiveEdge = 0;
+            ReleaseCapture();
+            handled = true;
+            return IntPtr.Zero;
         }
 
         return IntPtr.Zero;

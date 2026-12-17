@@ -239,5 +239,26 @@ internal static class Program
         Assert(!FormatUtils.IsNonThrottlableKernelProcess("QQLive.exe"), "QQLive.exe is throttlable");
         Assert(FormatUtils.FormatCompactDockSpeed(43300) == "42K", "Compact dock speed 42K");
         Assert(FormatUtils.FormatWidgetTotalBytes(1_224_065_679L) == "1.14GB", "Widget total 1.14GB");
+
+        // Capsule floating opacity persistence & clamping tests
+        string tmpDir = Path.Combine(Path.GetTempPath(), "NetFlow_CapsuleOpacityTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var store = new ConfigAndHistoryStore(tmpDir);
+            Assert(Math.Abs(store.GetSettings().FloatingOpacity - 0.86) < 0.001, "Default capsule opacity 0.86");
+            store.UpdateSettings(s => s.FloatingOpacity = 0.42);
+            var reloaded = new ConfigAndHistoryStore(tmpDir);
+            Assert(Math.Abs(reloaded.GetSettings().FloatingOpacity - 0.42) < 0.001, "Persisted capsule opacity 0.42");
+            reloaded.UpdateSettings(s => s.FloatingOpacity = 0.02);
+            var clampedLow = new ConfigAndHistoryStore(tmpDir);
+            Assert(Math.Abs(clampedLow.GetSettings().FloatingOpacity - 0.15) < 0.001, "Clamped minimum capsule opacity 0.15");
+            clampedLow.UpdateSettings(s => s.FloatingOpacity = 2.5);
+            var clampedHigh = new ConfigAndHistoryStore(tmpDir);
+            Assert(Math.Abs(clampedHigh.GetSettings().FloatingOpacity - 1.0) < 0.001, "Clamped maximum capsule opacity 1.0");
+        }
+        finally
+        {
+            try { Directory.Delete(tmpDir, recursive: true); } catch { }
+        }
     }
 }

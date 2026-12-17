@@ -39,8 +39,10 @@ public partial class App : Application
         bool startMinimized = e.Args.Any(a => string.Equals(a, "--minimized", StringComparison.OrdinalIgnoreCase));
         int capIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--capture-ui", StringComparison.OrdinalIgnoreCase));
         bool isCaptureMode = capIdx >= 0 && capIdx + 1 < e.Args.Length;
+        int capCapsuleIdx = Array.FindIndex(e.Args, a => string.Equals(a, "--capture-capsule", StringComparison.OrdinalIgnoreCase));
+        bool isCaptureCapsuleMode = capCapsuleIdx >= 0 && capCapsuleIdx + 1 < e.Args.Length;
 
-        if (!isCaptureMode && !noElevate && !TrafficEngine.CheckIsAdministrator())
+        if (!isCaptureMode && !isCaptureCapsuleMode && !noElevate && !TrafficEngine.CheckIsAdministrator())
         {
             if (TryRelaunchAsAdministrator(e.Args))
             {
@@ -49,7 +51,7 @@ public partial class App : Application
             }
         }
 
-        if (!isCaptureMode)
+        if (!isCaptureMode && !isCaptureCapsuleMode)
         {
             _singleInstanceMutex = new Mutex(true, MutexName, out bool createdNew);
             if (!createdNew)
@@ -69,13 +71,20 @@ public partial class App : Application
         var settings = store.GetSettings();
         ThemeManager.ApplyTheme(settings.IsDarkMode);
 
+        if (isCaptureCapsuleMode)
+        {
+            string outPng = e.Args[capCapsuleIdx + 1];
+            _ = CaptureCapsuleShowcaseAndExitAsync(store, outPng);
+            return;
+        }
+
         var metaCache = new ProcessMetadataCache();
         var engine = new TrafficEngine(store, metaCache);
 
         var mainWin = new MainWindow(store, metaCache, engine, startMinimized);
         MainWindow = mainWin;
 
-        if (!isCaptureMode)
+        if (!isCaptureMode && !isCaptureCapsuleMode)
         {
             _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
             _wakeListenerCts = new CancellationTokenSource();
@@ -99,10 +108,34 @@ public partial class App : Application
             if (isCaptureMode)
             {
                 string outPng = e.Args[capIdx + 1];
+                // Place a vivid dark indigo-blue backdrop behind MainWindow to simulate dark/colorful anime wallpaper!
+                var bgBrush = new LinearGradientBrush(
+                    Color.FromRgb(15, 23, 62),
+                    Color.FromRgb(120, 30, 90),
+                    35.0);
+                var bgWall = new Window
+                {
+                    Tag = "SkipGlass",
+                    WindowStyle = WindowStyle.None,
+                    ResizeMode = ResizeMode.NoResize,
+                    ShowInTaskbar = false,
+                    Topmost = true,
+                    Left = 60,
+                    Top = 40,
+                    Width = 1040,
+                    Height = 700,
+                    Background = bgBrush,
+                };
+                bgWall.Show();
+                ThemeManager.ApplyTheme(false);
+
+                mainWin.WindowStartupLocation = WindowStartupLocation.Manual;
+                mainWin.Left = 110;
+                mainWin.Top = 85;
                 mainWin.Topmost = true;
                 mainWin.Show();
                 mainWin.Activate();
-                _ = CaptureWindowAndExitAsync(mainWin, store, outPng);
+                _ = CaptureWindowAndExitAsync(mainWin, bgWall, store, outPng);
                 return;
             }
             mainWin.Show();
@@ -129,38 +162,141 @@ public partial class App : Application
         }
     }
 
-    private async Task CaptureWindowAndExitAsync(MainWindow win, ConfigAndHistoryStore store, string outPng)
-    {
-        await Task.Delay(1400);
-        await Dispatcher.InvokeAsync(() =>
-        {
-            SaveHwndScreenshot(win, outPng);
-        });
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativePoint { public int X, Y; }
 
-        // Also capture the redesigned dual-column & edge-collapsed floating widget!
-        Views.FloatingSpeedWindow? floatWin = null;
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetClientRect(IntPtr hWnd, out NativeRect rect);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ClientToScreen(IntPtr hWnd, ref NativePoint pt);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern int GetWindowLong(IntPtr hWnd, int idx);
+
+    private async Task CaptureCapsuleShowcaseAndExitAsync(ConfigAndHistoryStore store, string outPng)
+    {
+        var bgBrush = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = new Point(1, 1),
+        };
+        bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(138, 174, 224), 0.0));
+        bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(64, 92, 168), 0.48));
+        bgBrush.GradientStops.Add(new GradientStop(Color.FromRgb(26, 36, 72), 1.0));
+
+        var bgWall = new Window
+        {
+            Tag = "SkipGlass",
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.NoResize,
+            ShowInTaskbar = false,
+            Topmost = true,
+            Left = 80,
+            Top = 60,
+            Width = 650,
+            Height = 310,
+            Background = bgBrush,
+        };
+        bgWall.Show();
+
+        // 1. Day Mode — Expanded Dual-Chamber Glossy Capsule
+        ThemeManager.ApplyTheme(false);
+        var capDayExpanded = new Views.FloatingSpeedWindow(store, () => { }, () => { })
+        {
+            Left = 100,
+            Top = 65,
+            Topmost = true,
+        };
+        capDayExpanded.Show();
+        capDayExpanded.ForceVisualModeForPreview(Views.FloatingDockSide.None, collapsed: false, previewOpacity: 0.90);
+        capDayExpanded.UpdateMetrics(7588, 2621, 183_500_800, 427_819_008);
+
+        // 2. Day Mode — Upright Vertical Standing Edge-Docked Capsule (NO green bar!)
+        var capDayCollapsed = new Views.FloatingSpeedWindow(store, () => { }, () => { })
+        {
+            Left = 360,
+            Top = 65,
+            Topmost = true,
+        };
+        capDayCollapsed.Show();
+        capDayCollapsed.ForceVisualModeForPreview(Views.FloatingDockSide.Right, collapsed: true, previewOpacity: 0.90);
+        capDayCollapsed.Left = 360;
+        capDayCollapsed.Top = 65;
+        capDayCollapsed.UpdateMetrics(632, 282, 183_500_800, 427_819_008);
+
+        // 3. Night Mode — Expanded Obsidian Dual-Chamber Glossy Capsule
+        ThemeManager.ApplyTheme(true);
+        var capNightExpanded = new Views.FloatingSpeedWindow(store, () => { }, () => { })
+        {
+            Left = 100,
+            Top = 205,
+            Topmost = true,
+        };
+        capNightExpanded.Show();
+        capNightExpanded.ForceVisualModeForPreview(Views.FloatingDockSide.None, collapsed: false, previewOpacity: 0.90);
+        capNightExpanded.UpdateMetrics(6615, 276, 32_641_751_449, 1_224_065_679);
+
+        // 4. Night Mode — Upright Vertical Standing Edge-Docked Capsule (NO green bar!)
+        var capNightCollapsed = new Views.FloatingSpeedWindow(store, () => { }, () => { })
+        {
+            Left = 360,
+            Top = 205,
+            Topmost = true,
+        };
+        capNightCollapsed.Show();
+        capNightCollapsed.ForceVisualModeForPreview(Views.FloatingDockSide.Right, collapsed: true, previewOpacity: 0.90);
+        capNightCollapsed.Left = 360;
+        capNightCollapsed.Top = 205;
+        capNightCollapsed.UpdateMetrics(6963, 4710, 32_641_751_449, 1_224_065_679);
+
+        // Re-apply Day capsule shell & foreground resources to the Day windows so Day & Night render side-by-side cleanly
+        capDayExpanded.ApplyCapsuleTheme(false);
+        capDayCollapsed.ApplyCapsuleTheme(false);
+        capNightExpanded.ApplyCapsuleTheme(true);
+        capNightCollapsed.ApplyCapsuleTheme(true);
+        ApplyPreviewForegrounds(capDayExpanded, isDark: false);
+        ApplyPreviewForegrounds(capDayCollapsed, isDark: false);
+        ApplyPreviewForegrounds(capNightExpanded, isDark: true);
+        ApplyPreviewForegrounds(capNightCollapsed, isDark: true);
+
+        await Task.Delay(650);
         await Dispatcher.InvokeAsync(() =>
         {
-            floatWin = new Views.FloatingSpeedWindow(store, () => { }, () => { });
-            floatWin.ForceVisualModeForPreview(Views.FloatingDockSide.None, collapsed: false);
-            floatWin.Left = 180;
-            floatWin.Top = 180;
-            floatWin.Show();
-            floatWin.UpdateMetrics(6615, 276, 32_641_751_449L, 1_224_065_679L);
+            SaveHwndScreenshot(bgWall, outPng);
+            Environment.Exit(0);
         });
-        await Task.Delay(450);
+    }
+
+    private static void ApplyPreviewForegrounds(Views.FloatingSpeedWindow w, bool isDark)
+    {
+        SolidColorBrush Make(string hex)
+        {
+            var b = new SolidColorBrush((Color)ColorConverter.ConvertFromString(hex));
+            b.Freeze();
+            return b;
+        }
+        w.Resources["WidgetSpeedBrush"] = Make(isDark ? "#3CD6C6" : "#0D9488");
+        w.Resources["WidgetTotalBrush"] = Make(isDark ? "#FB7185" : "#E11D48");
+        w.Resources["WidgetIconBrush"] = Make(isDark ? "#E2E8F0" : "#334155");
+        w.Resources["UpSpeedBrush"] = Make(isDark ? "#F59E0B" : "#D97706");
+        w.Resources["DownSpeedBrush"] = Make(isDark ? "#10D08E" : "#059669");
+    }
+
+    private async Task CaptureWindowAndExitAsync(MainWindow win, Window bgWall, ConfigAndHistoryStore store, string outPng)
+    {
+        await Task.Delay(700);
         await Dispatcher.InvokeAsync(() =>
         {
-            if (floatWin != null)
-                SaveHwndScreenshot(floatWin, outPng + ".float_expanded.png");
-            floatWin?.ForceVisualModeForPreview(Views.FloatingDockSide.Right, collapsed: true);
-        });
-        await Task.Delay(350);
-        await Dispatcher.InvokeAsync(() =>
-        {
-            if (floatWin != null)
-                SaveHwndScreenshot(floatWin, outPng + ".float_docked.png");
-            floatWin?.Close();
+            var h = new WindowInteropHelper(win).Handle;
+            GetWindowRect(h, out var wr);
+            GetClientRect(h, out var cr);
+            var pt = new NativePoint();
+            ClientToScreen(h, ref pt);
+            int st = GetWindowLong(h, -16);
+            File.WriteAllText(outPng + ".diag.txt",
+                $"STYLE=0x{st:X8}\nWinSize={wr.Right - wr.Left}x{wr.Bottom - wr.Top}\nClientSize={cr.Right - cr.Left}x{cr.Bottom - cr.Top}\nOffset=({pt.X - wr.Left},{pt.Y - wr.Top})\nWPF_Actual={win.ActualWidth}x{win.ActualHeight}\nRootBorder_Actual={((FrameworkElement)win.Content).ActualWidth}x{((FrameworkElement)win.Content).ActualHeight}");
+            SaveHwndScreenshot(win, outPng);
             Environment.Exit(0);
         });
     }

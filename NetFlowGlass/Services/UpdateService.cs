@@ -42,8 +42,8 @@ public sealed record UpdateCheckResult(
 
 public static class UpdateService
 {
-    public const string CurrentVersionString = "1.0.1";
-    public const string CurrentDisplayVersion = "v1.0.1";
+    public const string CurrentVersionString = "1.0.3";
+    public const string CurrentDisplayVersion = "v1.0.3";
 
     public const string ManifestUrl =
         "https://raw.githubusercontent.com/xy714490423-creator/traffic-monitor/main/release-manifest.json";

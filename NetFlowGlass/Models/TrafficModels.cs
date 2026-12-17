@@ -74,6 +74,7 @@ public sealed class AppSettings
     // 0 = None, 1 = Left, 2 = Right, 3 = Top
     public int FloatingDockEdge { get; set; } = 0;
     public bool FloatingPinExpanded { get; set; } = false;
+    public double FloatingOpacity { get; set; } = 0.86;
     public bool HideLocalConnections { get; set; } = false;
     public bool MinimizeToTrayOnClose { get; set; } = true;
 }
@@ -127,13 +128,13 @@ public static class FormatUtils
     public static string FormatCompactDockSpeed(long bytesPerSec)
     {
         if (bytesPerSec <= 0) return "0B";
-        if (bytesPerSec < 1024) return $"{bytesPerSec}B";
+        if (bytesPerSec < 1000) return $"{bytesPerSec}B";
         double kb = bytesPerSec / 1024.0;
         if (kb < 10.0) return $"{kb:F1}K";
-        if (kb < 1024.0) return $"{kb:F0}K";
+        if (kb < 1000.0) return $"{kb:F0}K";
         double mb = kb / 1024.0;
         if (mb < 10.0) return $"{mb:F1}M";
-        if (mb < 1024.0) return $"{mb:F0}M";
+        if (mb < 1000.0) return $"{mb:F0}M";
         double gb = mb / 1024.0;
         return $"{gb:F1}G";
     }
