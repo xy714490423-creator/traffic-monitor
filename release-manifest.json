@@ -4,7 +4,7 @@
     "tagName":  "v1.0.1",
     "publishedAt":  "2026-12-18",
     "downloadUrl":  "https://github.com/xy714490423-creator/traffic-monitor/releases/download/v1.0.1/TrafficMonitor-v1.0.1-win-x64.zip",
-    "sha256":  "8739C76E681F900923B900C9DF0EF75CF421D39CABB54650C4B9AD19B6A76D85",
+    "sha256":  "2D0482ED53A0EA02B00FED92E9472A8F19E6EED47063211DAF74AB1B8C532D92",
     "notes":  [
                   "彻底消除了白天浅色毛玻璃模式下窗口顶部的半截系统灰色标题边条，整块毛玻璃界面从顶到底完全通透统一。",
                   "按火绒安全规范将系统内核进程 System 与连接回收池 Idle 设为灰色「不可限速」保护状态，防止误触影响系统底层网络。",
