@@ -48,8 +48,80 @@ public static class UpdateService
     private static string ResolveAssemblyVersionString()
     {
         var v = typeof(UpdateService).Assembly.GetName().Version;
-        if (v == null) return "1.0.5";
+        if (v == null) return "1.0.6";
         return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+    }
+
+    /// <summary>
+    /// Returns true when a kernel driver entry (WinDivert64.sys / WinDivert32.sys) in an OTA archive
+    /// is already present and intact in the application directory, allowing OTA staging to skip
+    /// writing any .sys file into %TEMP% (preventing duplicate antivirus RiskTool notifications and SCM locks).
+    /// </summary>
+    public static bool ShouldSkipExtractingDriverEntry(string entryFullName, string appBaseDirectory)
+    {
+        string fileName = Path.GetFileName(entryFullName);
+        if (string.IsNullOrWhiteSpace(fileName))
+            return true;
+
+        if (!string.Equals(fileName, "WinDivert64.sys", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(fileName, "WinDivert32.sys", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(appBaseDirectory))
+            return false;
+
+        try
+        {
+            string localDriverPath = Path.Combine(appBaseDirectory, fileName);
+            var info = new FileInfo(localDriverPath);
+            return info.Exists && info.Length > 10_240;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Selectively extracts an OTA zip stream into extractDir while never touching user data/
+    /// and skipping WinDivert*.sys when already present in appBaseDirectory.
+    /// </summary>
+    public static int ExtractUpdateArchiveSmart(Stream zipStream, string extractDir, string appBaseDirectory)
+    {
+        Directory.CreateDirectory(extractDir);
+        string fullExtractRoot = Path.GetFullPath(extractDir);
+        if (!fullExtractRoot.EndsWith(Path.DirectorySeparatorChar))
+            fullExtractRoot += Path.DirectorySeparatorChar;
+
+        int extractedCount = 0;
+        using var archive = new ZipArchive(zipStream, ZipArchiveMode.Read, leaveOpen: true);
+        foreach (var entry in archive.Entries)
+        {
+            if (string.IsNullOrEmpty(entry.Name))
+                continue;
+
+            string normalized = entry.FullName.Replace('\\', '/').TrimStart('/');
+            if (normalized.StartsWith("data/", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (ShouldSkipExtractingDriverEntry(normalized, appBaseDirectory))
+                continue;
+
+            string destPath = Path.GetFullPath(Path.Combine(extractDir, normalized));
+            if (!destPath.StartsWith(fullExtractRoot, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string? parentDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
+
+            entry.ExtractToFile(destPath, overwrite: true);
+            extractedCount++;
+        }
+
+        return extractedCount;
     }
 
     public const string ManifestUrl =
@@ -130,10 +202,8 @@ public static class UpdateService
             return (false, "", "更新清单中未包含下载地址");
 
         string stagingRoot = Path.Combine(Path.GetTempPath(), "TrafficMonitor_OTA_" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(stagingRoot);
-
-        string zipPath = Path.Combine(stagingRoot, "update.zip");
         string extractDir = Path.Combine(stagingRoot, "extracted");
+        string appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
         try
         {
@@ -144,15 +214,15 @@ public static class UpdateService
             resp.EnsureSuccessStatusCode();
 
             long? totalLen = resp.Content.Headers.ContentLength;
+            using var zipMemory = new MemoryStream(totalLen.HasValue && totalLen.Value > 0 ? (int)Math.Min(totalLen.Value, 16 * 1024 * 1024) : 512 * 1024);
             await using (var netStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
-            await using (var fileStream = new FileStream(zipPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
             {
                 byte[] buf = new byte[65536];
                 long readTotal = 0;
                 int read;
                 while ((read = await netStream.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
                 {
-                    await fileStream.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
+                    await zipMemory.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
                     readTotal += read;
                     if (totalLen.HasValue && totalLen.Value > 0)
                     {
@@ -161,10 +231,11 @@ public static class UpdateService
                 }
             }
 
-            // Verify SHA-256 integrity if provided
+            byte[] fileBytes = zipMemory.ToArray();
+
+            // Verify SHA-256 integrity purely in memory before extracting anything to disk
             if (!string.IsNullOrWhiteSpace(manifest.Sha256))
             {
-                byte[] fileBytes = await File.ReadAllBytesAsync(zipPath, ct).ConfigureAwait(false);
                 string actualHash = Convert.ToHexString(SHA256.HashData(fileBytes));
                 if (!string.Equals(actualHash, manifest.Sha256.Trim(), StringComparison.OrdinalIgnoreCase))
                 {
@@ -172,16 +243,10 @@ public static class UpdateService
                 }
             }
 
-            ZipFile.ExtractToDirectory(zipPath, extractDir, overwriteFiles: true);
+            Directory.CreateDirectory(stagingRoot);
+            zipMemory.Position = 0;
+            ExtractUpdateArchiveSmart(zipMemory, extractDir, appDir);
 
-            // Never overwrite user's local data directory (rules.json, history.json, settings.json)
-            string extractedData = Path.Combine(extractDir, "data");
-            if (Directory.Exists(extractedData))
-            {
-                Directory.Delete(extractedData, recursive: true);
-            }
-
-            string appDir = AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string exePath = Environment.ProcessPath ?? Path.Combine(appDir, "NetFlowMonitor.exe");
             int currentPid = Environment.ProcessId;
 

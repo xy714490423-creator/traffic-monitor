@@ -1,13 +1,12 @@
 {
-    "version":  "1.0.5",
-    "displayVersion":  "v1.0.5",
-    "tagName":  "v1.0.5",
+    "version":  "1.0.6",
+    "displayVersion":  "v1.0.6",
+    "tagName":  "v1.0.6",
     "publishedAt":  "2026-12-18",
-    "downloadUrl":  "https://github.com/xy714490423-creator/traffic-monitor/releases/download/v1.0.5/TrafficMonitor-v1.0.5-win-x64.zip",
-    "sha256":  "00A2593E5049BAD99EF58E2A523A72F51B0A9A996439A6591DFA86EC97B39C6E",
+    "downloadUrl":  "https://github.com/xy714490423-creator/traffic-monitor/releases/download/v1.0.6/TrafficMonitor-v1.0.6-win-x64.zip",
+    "sha256":  "2238BD8761F711B2B009B8FB68EDD825F0A604D11355C380558A98814CBB0CA8",
     "notes":  [
-                  "大号双舱横置胶囊（228×56px）排版升级：在外框尺寸保持不变的前提下放大实时网速与今日总量字号（12.8 → 16.4）及方向图标，视觉更饱满清晰。",
-                  "修复在线更新组件（UpdateService）版本号未随程序集同步导致重复提示更新的问题，现已动态绑定程序集真实版本号。",
-                  "包含 v1.0.4 全部更新：「三折叠」10×86px 五格对数微刻度贴边胶囊、满帧 Q 弹拖动变形动效及右键一键切换折叠样式。"
+                  "在线更新静默升级优化：升级包改为纯内存流下载与 SHA-256 校验，当检测到本机目录已存在完好的 WinDivert64.sys 驱动时自动跳过向 %TEMP% 临时目录解压该驱动文件（缺失时仍自动补齐），彻底消除卡巴斯基等杀毒软件在临时目录的重复 RiskTool 提醒与驱动占用冲突。",
+                  "包含 v1.0.5 / v1.0.4 全部特性：大号双舱胶囊放大饱满排版、「三折叠」10×86px 五格对数微刻度贴边胶囊与满帧 Q 弹拖动变形动效。"
               ]
 }

@@ -1,4 +1,5 @@
 using System.IO;
+using System.IO.Compression;
 using System.Runtime.InteropServices;
 using NetFlowGlass.Interop;
 using NetFlowGlass.Models;
@@ -232,10 +233,54 @@ internal static class Program
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.0.1"), "v1.0.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.1"), "v1.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "2.0.0"), "2.0.0 is newer than 1.0.0");
-        Assert(UpdateService.ParseNormalizedVersion(UpdateService.CurrentVersionString) >= new Version(1, 0, 5),
-            $"Assembly-bound CurrentVersionString must be >= 1.0.5, got {UpdateService.CurrentVersionString}");
-        Assert(!UpdateService.IsRemoteNewer(UpdateService.CurrentVersionString, "1.0.4"),
-            "CurrentVersionString must never treat older 1.0.4 as an update");
+        Assert(UpdateService.ParseNormalizedVersion(UpdateService.CurrentVersionString) >= new Version(1, 0, 6),
+            $"Assembly-bound CurrentVersionString must be >= 1.0.6, got {UpdateService.CurrentVersionString}");
+        Assert(!UpdateService.IsRemoteNewer(UpdateService.CurrentVersionString, "1.0.5"),
+            "CurrentVersionString must never treat older 1.0.5 as an update");
+
+        // Smart driver-skip OTA extraction tests (prevents %TEMP% WinDivert64.sys antivirus alerts)
+        string otaTestRoot = Path.Combine(Path.GetTempPath(), "NetFlow_SmartOtaUnitTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string mockAppWithDriver = Path.Combine(otaTestRoot, "app_with_driver");
+            string mockAppWithoutDriver = Path.Combine(otaTestRoot, "app_missing_driver");
+            string extractWhenPresent = Path.Combine(otaTestRoot, "extract_present");
+            string extractWhenMissing = Path.Combine(otaTestRoot, "extract_missing");
+            Directory.CreateDirectory(mockAppWithDriver);
+            Directory.CreateDirectory(mockAppWithoutDriver);
+
+            // Dummy 16KB zero-filled placeholder (not real driver bytes, safe & fast)
+            File.WriteAllBytes(Path.Combine(mockAppWithDriver, "WinDivert64.sys"), new byte[16_384]);
+
+            using var zipMs = new MemoryStream();
+            using (var za = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true))
+            {
+                using (var s1 = za.CreateEntry("NetFlowMonitor.exe").Open())
+                    s1.Write(new byte[] { 1, 2, 3, 4 });
+                using (var s2 = za.CreateEntry("NetFlowMonitor.dll").Open())
+                    s2.Write(new byte[] { 5, 6, 7, 8 });
+                using (var s3 = za.CreateEntry("WinDivert64.sys").Open())
+                    s3.Write(new byte[16_384]);
+                using (var s4 = za.CreateEntry("data/rules.json").Open())
+                    s4.Write(new byte[] { 9, 9 });
+            }
+
+            zipMs.Position = 0;
+            int countPresent = UpdateService.ExtractUpdateArchiveSmart(zipMs, extractWhenPresent, mockAppWithDriver);
+            Assert(countPresent == 2, $"Expected 2 extracted files when driver exists, got {countPresent}");
+            Assert(File.Exists(Path.Combine(extractWhenPresent, "NetFlowMonitor.exe")), "Main exe extracted");
+            Assert(!File.Exists(Path.Combine(extractWhenPresent, "WinDivert64.sys")), "WinDivert64.sys skipped in Temp when already in appDir!");
+            Assert(!Directory.Exists(Path.Combine(extractWhenPresent, "data")), "User data/ folder never extracted");
+
+            zipMs.Position = 0;
+            int countMissing = UpdateService.ExtractUpdateArchiveSmart(zipMs, extractWhenMissing, mockAppWithoutDriver);
+            Assert(countMissing == 3, $"Expected 3 extracted files when driver missing, got {countMissing}");
+            Assert(File.Exists(Path.Combine(extractWhenMissing, "WinDivert64.sys")), "WinDivert64.sys restored when missing from appDir");
+        }
+        finally
+        {
+            try { Directory.Delete(otaTestRoot, recursive: true); } catch { }
+        }
 
         // Idle & System non-throttlable kernel check + widget speed formatting
         Assert(FormatUtils.IsNonThrottlableKernelProcess("Idle"), "Idle is non-throttlable");
