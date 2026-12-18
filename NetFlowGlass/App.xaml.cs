@@ -194,71 +194,103 @@ public partial class App : Application
             Topmost = true,
             Left = 80,
             Top = 60,
-            Width = 650,
+            Width = 740,
             Height = 310,
             Background = bgBrush,
         };
         bgWall.Show();
 
-        // 1. Day Mode — Expanded Dual-Chamber Glossy Capsule
+        // 1. Day Mode — Stage 3: Expanded Dual-Chamber Glossy Capsule (228×56)
         ThemeManager.ApplyTheme(false);
         var capDayExpanded = new Views.FloatingSpeedWindow(store, () => { }, () => { })
         {
-            Left = 100,
+            Left = 95,
             Top = 65,
             Topmost = true,
         };
         capDayExpanded.Show();
-        capDayExpanded.ForceVisualModeForPreview(Views.FloatingDockSide.None, collapsed: false, previewOpacity: 0.90);
+        capDayExpanded.ForceStageForPreview(Views.FloatingDockSide.None, Views.FloatingCapsuleStage.ExpandedLarge, triFoldMode: true, previewOpacity: 0.90);
         capDayExpanded.UpdateMetrics(7588, 2621, 183_500_800, 427_819_008);
 
-        // 2. Day Mode — Upright Vertical Standing Edge-Docked Capsule (NO green bar!)
+        // 2. Day Mode — Stage 2: Upright Vertical Digital Capsule (46×98)
         var capDayCollapsed = new Views.FloatingSpeedWindow(store, () => { }, () => { })
         {
-            Left = 360,
+            Left = 345,
             Top = 65,
             Topmost = true,
         };
         capDayCollapsed.Show();
-        capDayCollapsed.ForceVisualModeForPreview(Views.FloatingDockSide.Right, collapsed: true, previewOpacity: 0.90);
-        capDayCollapsed.Left = 360;
+        capDayCollapsed.ForceStageForPreview(Views.FloatingDockSide.Right, Views.FloatingCapsuleStage.CompactDigital, triFoldMode: true, previewOpacity: 0.90);
+        capDayCollapsed.Left = 345;
         capDayCollapsed.Top = 65;
-        capDayCollapsed.UpdateMetrics(632, 282, 183_500_800, 427_819_008);
+        capDayCollapsed.UpdateMetrics(632_000, 153_600, 183_500_800, 427_819_008);
 
-        // 3. Night Mode — Expanded Obsidian Dual-Chamber Glossy Capsule
+        // 3. Day Mode — Stage 1: Tri-Fold Ultra-Slim 5-Tick Micro-Gauge (10×86)
+        var capDayMicro = new Views.FloatingSpeedWindow(store, () => { }, () => { })
+        {
+            Left = 485,
+            Top = 65,
+            Topmost = true,
+        };
+        capDayMicro.Show();
+        capDayMicro.ForceStageForPreview(Views.FloatingDockSide.Right, Views.FloatingCapsuleStage.MicroGauge, triFoldMode: true, previewOpacity: 0.90);
+        capDayMicro.Left = 485;
+        capDayMicro.Top = 65;
+        capDayMicro.UpdateMetrics(3_800_000, 153_600, 183_500_800, 427_819_008);
+
+        // 4. Night Mode — Stage 3: Expanded Obsidian Dual-Chamber Glossy Capsule (228×56)
         ThemeManager.ApplyTheme(true);
         var capNightExpanded = new Views.FloatingSpeedWindow(store, () => { }, () => { })
         {
-            Left = 100,
+            Left = 95,
             Top = 205,
             Topmost = true,
         };
         capNightExpanded.Show();
-        capNightExpanded.ForceVisualModeForPreview(Views.FloatingDockSide.None, collapsed: false, previewOpacity: 0.90);
+        capNightExpanded.ForceStageForPreview(Views.FloatingDockSide.None, Views.FloatingCapsuleStage.ExpandedLarge, triFoldMode: true, previewOpacity: 0.90);
         capNightExpanded.UpdateMetrics(6615, 276, 32_641_751_449, 1_224_065_679);
 
-        // 4. Night Mode — Upright Vertical Standing Edge-Docked Capsule (NO green bar!)
+        // 5. Night Mode — Stage 2: Upright Vertical Digital Capsule (46×98)
         var capNightCollapsed = new Views.FloatingSpeedWindow(store, () => { }, () => { })
         {
-            Left = 360,
+            Left = 345,
             Top = 205,
             Topmost = true,
         };
         capNightCollapsed.Show();
-        capNightCollapsed.ForceVisualModeForPreview(Views.FloatingDockSide.Right, collapsed: true, previewOpacity: 0.90);
-        capNightCollapsed.Left = 360;
+        capNightCollapsed.ForceStageForPreview(Views.FloatingDockSide.Right, Views.FloatingCapsuleStage.CompactDigital, triFoldMode: true, previewOpacity: 0.90);
+        capNightCollapsed.Left = 345;
         capNightCollapsed.Top = 205;
-        capNightCollapsed.UpdateMetrics(6963, 4710, 32_641_751_449, 1_224_065_679);
+        capNightCollapsed.UpdateMetrics(2252, 2150, 32_641_751_449, 1_224_065_679);
+
+        // 6. Night Mode — Stage 1: Tri-Fold Ultra-Slim 5-Tick Micro-Gauge (10×86)
+        var capNightMicro = new Views.FloatingSpeedWindow(store, () => { }, () => { })
+        {
+            Left = 485,
+            Top = 205,
+            Topmost = true,
+        };
+        capNightMicro.Show();
+        capNightMicro.ForceStageForPreview(Views.FloatingDockSide.Right, Views.FloatingCapsuleStage.MicroGauge, triFoldMode: true, previewOpacity: 0.90);
+        capNightMicro.Left = 485;
+        capNightMicro.Top = 205;
+        capNightMicro.UpdateMetrics(14_500_000, 420_000, 32_641_751_449, 1_224_065_679);
 
         // Re-apply Day capsule shell & foreground resources to the Day windows so Day & Night render side-by-side cleanly
         capDayExpanded.ApplyCapsuleTheme(false);
         capDayCollapsed.ApplyCapsuleTheme(false);
+        capDayMicro.ApplyCapsuleTheme(false);
         capNightExpanded.ApplyCapsuleTheme(true);
         capNightCollapsed.ApplyCapsuleTheme(true);
+        capNightMicro.ApplyCapsuleTheme(true);
         ApplyPreviewForegrounds(capDayExpanded, isDark: false);
         ApplyPreviewForegrounds(capDayCollapsed, isDark: false);
+        ApplyPreviewForegrounds(capDayMicro, isDark: false);
         ApplyPreviewForegrounds(capNightExpanded, isDark: true);
         ApplyPreviewForegrounds(capNightCollapsed, isDark: true);
+        ApplyPreviewForegrounds(capNightMicro, isDark: true);
+        capDayMicro.UpdateMetrics(3_800_000, 153_600, 183_500_800, 427_819_008);
+        capNightMicro.UpdateMetrics(14_500_000, 420_000, 32_641_751_449, 1_224_065_679);
 
         await Task.Delay(650);
         await Dispatcher.InvokeAsync(() =>

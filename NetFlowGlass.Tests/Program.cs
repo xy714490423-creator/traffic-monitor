@@ -255,10 +255,50 @@ internal static class Program
             clampedLow.UpdateSettings(s => s.FloatingOpacity = 2.5);
             var clampedHigh = new ConfigAndHistoryStore(tmpDir);
             Assert(Math.Abs(clampedHigh.GetSettings().FloatingOpacity - 1.0) < 0.001, "Clamped maximum capsule opacity 1.0");
+
+            // Tri-Fold mode persistence & backward-compatible default=true on legacy settings.json
+            Assert(clampedHigh.GetSettings().FloatingTriFoldMode, "Default FloatingTriFoldMode is true");
+            clampedHigh.UpdateSettings(s => s.FloatingTriFoldMode = false);
+            var classicReloaded = new ConfigAndHistoryStore(tmpDir);
+            Assert(!classicReloaded.GetSettings().FloatingTriFoldMode, "Persisted Classic Dual-Fold (false)");
+            classicReloaded.UpdateSettings(s => s.FloatingTriFoldMode = true);
+            var triReloaded = new ConfigAndHistoryStore(tmpDir);
+            Assert(triReloaded.GetSettings().FloatingTriFoldMode, "Persisted Tri-Fold (true)");
         }
         finally
         {
             try { Directory.Delete(tmpDir, recursive: true); } catch { }
         }
+
+        // Legacy settings.json without FloatingTriFoldMode property defaults to Tri-Fold enabled
+        string legacyDir = Path.Combine(Path.GetTempPath(), "NetFlow_LegacyTriFoldTest_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(legacyDir);
+            File.WriteAllText(Path.Combine(legacyDir, "settings.json"), "{\"IsDarkMode\":true,\"FloatingDockEdge\":2,\"FloatingOpacity\":0.88}");
+            var legacyStore = new ConfigAndHistoryStore(legacyDir);
+            Assert(legacyStore.GetSettings().FloatingTriFoldMode, "Legacy settings.json upgrades cleanly to FloatingTriFoldMode=true");
+        }
+        finally
+        {
+            try { Directory.Delete(legacyDir, recursive: true); } catch { }
+        }
+
+        // Logarithmic 5-tick micro-gauge assertions
+        Assert(FormatUtils.ComputeGaugeTickCount(0) == 0, "0 B/s => 0 ticks");
+        Assert(FormatUtils.ComputeGaugeTickCount(200) == 0, "200 B/s => 0 ticks");
+        Assert(FormatUtils.ComputeGaugeTickCount(12 * 1024) == 1, "12 KB/s => 1 tick");
+        Assert(FormatUtils.ComputeGaugeTickCount(150 * 1024) == 2, "150 KB/s throttled upload => 2 ticks");
+        Assert(FormatUtils.ComputeGaugeTickCount(800 * 1024) == 3, "800 KB/s => 3 ticks");
+        Assert(FormatUtils.ComputeGaugeTickCount(4 * 1024 * 1024) == 4, "4 MB/s => 4 ticks");
+        Assert(FormatUtils.ComputeGaugeTickCount(18 * 1024 * 1024) == 5, "18 MB/s => 5 ticks");
+
+        double op0 = FormatUtils.ComputeGaugeTickOpacity(150 * 1024, 0, 0.18);
+        double op1Low = FormatUtils.ComputeGaugeTickOpacity(40 * 1024, 1, 0.18);
+        double op1High = FormatUtils.ComputeGaugeTickOpacity(220 * 1024, 1, 0.18);
+        double op2Unlit = FormatUtils.ComputeGaugeTickOpacity(150 * 1024, 2, 0.18);
+        Assert(Math.Abs(op0 - 1.0) < 0.001, "Lower bracket tick 0 is full 1.0 opacity at 150 KB/s");
+        Assert(op1Low > 0.60 && op1High > op1Low && op1High <= 1.0, "Intra-bracket logarithmic brightness modulation");
+        Assert(Math.Abs(op2Unlit - 0.18) < 0.001, "Higher unreached tick stays at unlit opacity");
     }
 }

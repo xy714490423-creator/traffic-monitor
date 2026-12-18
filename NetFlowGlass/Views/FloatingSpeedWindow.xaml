@@ -122,18 +122,26 @@
 
     <!-- Outer Canvas: Null background ensures 100% mouse click-through outside the capsule! -->
     <Grid x:Name="RootCanvas" Background="{x:Null}">
+        <!-- NO ToolTip here — hover never pops up any distracting white tooltip banner! -->
         <Grid x:Name="CapsuleRoot"
               Width="228"
               Height="56"
               Margin="12,10,12,10"
               HorizontalAlignment="Center"
               VerticalAlignment="Center"
+              RenderTransformOrigin="0.5,0.5"
               Cursor="SizeAll"
               SizeChanged="CapsuleRoot_SizeChanged"
               MouseEnter="CapsuleRoot_MouseEnter"
               MouseLeave="CapsuleRoot_MouseLeave"
               MouseLeftButtonDown="CapsuleRoot_MouseLeftButtonDown"
-              ToolTip="拖到屏幕左/右边缘自动折叠为竖立胶囊 · 悬停平滑展开为大号双舱胶囊 · 右键调节透明度 · 双击打开主窗口">
+              MouseMove="CapsuleRoot_MouseMove"
+              MouseLeftButtonUp="CapsuleRoot_MouseLeftButtonUp"
+              LostMouseCapture="CapsuleRoot_LostMouseCapture">
+
+            <Grid.RenderTransform>
+                <ScaleTransform x:Name="CapsuleLiftScale" ScaleX="1.0" ScaleY="1.0" />
+            </Grid.RenderTransform>
 
             <Grid.ContextMenu>
                 <ContextMenu x:Name="CapsuleContextMenu"
@@ -187,12 +195,23 @@
                     </MenuItem>
 
                     <Separator />
-                    <MenuItem Header="打开流量监控主界面" Click="OpenMain_Click" />
-                    <MenuItem Header="切换白天 / 夜晚胶囊质感" Click="ToggleTheme_Click" />
+                    <!-- Fold Mode Selector: Tri-Fold Micro-Gauge vs Classic Dual-Fold -->
+                    <MenuItem x:Name="TriFoldModeMenuItem"
+                              Header="三折叠样式（微刻度 → 竖胶囊 → 大胶囊）"
+                              IsCheckable="True"
+                              Click="SelectTriFoldMode_Click" />
+                    <MenuItem x:Name="ClassicFoldModeMenuItem"
+                              Header="经典双折叠（竖胶囊 → 大胶囊）"
+                              IsCheckable="True"
+                              Click="SelectClassicFoldMode_Click" />
                     <MenuItem x:Name="PinExpandedMenuItem"
-                              Header="贴边时保持大胶囊展开"
+                              Header="贴边时始终保持大胶囊展开"
                               IsCheckable="True"
                               Click="TogglePinExpanded_Click" />
+
+                    <Separator />
+                    <MenuItem Header="打开流量监控主界面" Click="OpenMain_Click" />
+                    <MenuItem Header="切换白天 / 夜晚胶囊质感" Click="ToggleTheme_Click" />
                     <Separator />
                     <MenuItem Header="隐藏桌面悬浮胶囊" Click="HideWidget_Click" />
                 </ContextMenu>
@@ -200,7 +219,7 @@
 
             <!-- =================================================================== -->
             <!-- Layer 1: 3D Translucent Capsule Shell & Shadow (Opacity Adjustable) -->
-            <!-- Separated from text layer so ClearType/vector text stays razor-sharp -->
+            <!-- Separated from text/gauge layer so foreground stays razor-sharp!    -->
             <!-- =================================================================== -->
             <Grid x:Name="ShellVisualLayer" Opacity="0.88">
                 <Grid.Effect>
@@ -214,7 +233,7 @@
 
                 <Grid x:Name="ShellClipGrid">
                     <!-- ========================================================= -->
-                    <!-- Shell A: Horizontal Dual-Chamber Capsule (Expanded Mode)  -->
+                    <!-- Shell A: Horizontal Dual-Chamber Capsule (Stage 3 Large)  -->
                     <!-- ========================================================= -->
                     <Grid x:Name="HorizontalShellGroup">
                         <Grid x:Name="DualChamberShellGrid">
@@ -253,14 +272,15 @@
                     </Grid>
 
                     <!-- ========================================================= -->
-                    <!-- Shell B: Upright Vertical Two-Piece Capsule (Side Docked) -->
-                    <!-- Upper Pearl Cap + Horizontal Waist Ring + Lower Crystal   -->
+                    <!-- Shell B: Upright Vertical Two-Piece Capsule               -->
+                    <!-- Shared across Stage 1 (10×86 Micro-Gauge) & Stage 2 (46×98)-->
+                    <!-- Uses proportional column shading so 3D gloss scales cleanly-->
                     <!-- ========================================================= -->
                     <Grid x:Name="VerticalShellGroup" Opacity="0">
                         <Grid>
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="1*" />
-                                <RowDefinition Height="4.5" />
+                                <RowDefinition Height="3.5" />
                                 <RowDefinition Height="1*" />
                             </Grid.RowDefinitions>
 
@@ -276,54 +296,64 @@
                             <Border x:Name="VertLowerCrystalBorder" Grid.Row="2" />
                         </Grid>
 
-                        <!-- Right-side 3D Cylindrical Shading on Upright Capsule -->
-                        <Border x:Name="VertRightCylinderShadeBorder"
-                                HorizontalAlignment="Right"
-                                Width="13"
-                                IsHitTestVisible="False" />
+                        <!-- Proportional 3D Cylindrical Shading & Left Specular Reflection (scales cleanly 10px..46px!) -->
+                        <Grid IsHitTestVisible="False">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="0.08*" />
+                                <ColumnDefinition Width="0.24*" />
+                                <ColumnDefinition Width="0.40*" />
+                                <ColumnDefinition Width="0.28*" />
+                            </Grid.ColumnDefinitions>
 
-                        <!-- Left-side Vertical Curved Specular Dome Reflection -->
-                        <Border x:Name="VertLeftSpecularBorder"
-                                HorizontalAlignment="Left"
-                                Width="11"
-                                Margin="3.5,14,0,14"
-                                CornerRadius="5.5"
-                                IsHitTestVisible="False">
-                            <Border.OpacityMask>
-                                <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
-                                    <GradientStop Color="#00FFFFFF" Offset="0.00" />
-                                    <GradientStop Color="#E6FFFFFF" Offset="0.18" />
-                                    <GradientStop Color="#FFFFFFFF" Offset="0.50" />
-                                    <GradientStop Color="#E6FFFFFF" Offset="0.82" />
-                                    <GradientStop Color="#00FFFFFF" Offset="1.00" />
-                                </LinearGradientBrush>
-                            </Border.OpacityMask>
-                        </Border>
+                            <Border x:Name="VertLeftSpecularBorder"
+                                    Grid.Column="1"
+                                    Margin="0,10,0,10"
+                                    CornerRadius="4">
+                                <Border.OpacityMask>
+                                    <LinearGradientBrush StartPoint="0.5,0" EndPoint="0.5,1">
+                                        <GradientStop Color="#00FFFFFF" Offset="0.00" />
+                                        <GradientStop Color="#E6FFFFFF" Offset="0.18" />
+                                        <GradientStop Color="#FFFFFFFF" Offset="0.50" />
+                                        <GradientStop Color="#E6FFFFFF" Offset="0.82" />
+                                        <GradientStop Color="#00FFFFFF" Offset="1.00" />
+                                    </LinearGradientBrush>
+                                </Border.OpacityMask>
+                            </Border>
+
+                            <Border x:Name="VertRightCylinderShadeBorder"
+                                    Grid.Column="3" />
+                        </Grid>
                     </Grid>
 
                     <!-- ========================================================= -->
                     <!-- Shell C: Compact Horizontal Mini-Capsule (Top Edge Docked)-->
+                    <!-- Shared across Top Stage 1 (92×10) & Top Stage 2 (148×36)  -->
                     <!-- ========================================================= -->
                     <Grid x:Name="TopCollapsedShellGroup" Opacity="0">
                         <Border x:Name="CollapsedTopUnifiedBorder" />
-                        <Border x:Name="TopMiniSpecularBorder"
-                                VerticalAlignment="Top"
-                                Height="10"
-                                Margin="14,2.5,14,0"
-                                CornerRadius="5"
-                                IsHitTestVisible="False" />
+                        <Grid IsHitTestVisible="False">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="0.08*" />
+                                <RowDefinition Height="0.28*" />
+                                <RowDefinition Height="0.64*" />
+                            </Grid.RowDefinitions>
+                            <Border x:Name="TopMiniSpecularBorder"
+                                    Grid.Row="1"
+                                    Margin="10,0,10,0"
+                                    CornerRadius="4" />
+                        </Grid>
                     </Grid>
                 </Grid>
 
                 <!-- Crisp Outer Glass Capsule Rim -->
                 <Border x:Name="OuterCapsuleRimBorder"
                         CornerRadius="28"
-                        BorderThickness="1.2"
+                        BorderThickness="1.15"
                         IsHitTestVisible="False" />
             </Grid>
 
             <!-- =================================================================== -->
-            <!-- Layer 2: Clipped Foreground Metrics Layer (Always Crisp & Readable) -->
+            <!-- Layer 2: Clipped Foreground Metrics & Gauges (Always Razor-Sharp!)  -->
             <!-- =================================================================== -->
             <Grid x:Name="ContentClipGrid">
                 <!-- Sub-1% alpha hit surface ONLY inside the capsule pill silhouette -->
@@ -331,8 +361,10 @@
                         CornerRadius="28"
                         Background="#01FFFFFF" />
 
-                <!-- Mode 1: Expanded Large Dual-Chamber Horizontal Capsule -->
-                <!-- Left Cap = Live Up/Down Speed | Right Body = Today Up/Down Total (00:00 Reset) -->
+                <!-- =============================================================== -->
+                <!-- Stage 3: Expanded Large Dual-Chamber Horizontal Capsule (228×56)-->
+                <!-- Left Cap = Live Up/Down Speed | Right Body = Today Up/Down Total-->
+                <!-- =============================================================== -->
                 <Grid x:Name="ExpandedPanel" Margin="16,7,15,7">
                     <Grid.RenderTransform>
                         <TranslateTransform x:Name="ExpandedSlideTransform" X="0" />
@@ -344,13 +376,16 @@
                     </Grid.ColumnDefinitions>
 
                     <!-- Left Chamber: Live Upload & Download Speed -->
-                    <Grid Grid.Column="0" VerticalAlignment="Center" Margin="1,0,4,0">
+                    <Grid x:Name="LeftChamberGrid" Grid.Column="0" VerticalAlignment="Center" Margin="1,0,4,0">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="LeftChamberSlideTransform" X="0" />
+                        </Grid.RenderTransform>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="20" />
                             <RowDefinition Height="20" />
                         </Grid.RowDefinitions>
 
-                        <!-- Live Upload: [▲] 2.56KB -->
+                        <!-- Live Upload: [▲] 0.18KB -->
                         <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="14.5"
                                     Height="14.5"
@@ -373,7 +408,7 @@
                                        Foreground="{DynamicResource WidgetSpeedBrush}" />
                         </StackPanel>
 
-                        <!-- Live Download: [▼] 7.41KB -->
+                        <!-- Live Download: [▼] 0.24KB -->
                         <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="14.5"
                                     Height="14.5"
@@ -398,13 +433,16 @@
                     </Grid>
 
                     <!-- Right Chamber: Today's Cumulative Upload & Download (Resets at 00:00) -->
-                    <Grid Grid.Column="2" VerticalAlignment="Center" Margin="6,0,0,0">
+                    <Grid x:Name="RightChamberGrid" Grid.Column="2" VerticalAlignment="Center" Margin="6,0,0,0">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="RightChamberSlideTransform" X="0" />
+                        </Grid.RenderTransform>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="20" />
                             <RowDefinition Height="20" />
                         </Grid.RowDefinitions>
 
-                        <!-- Today Upload Total: [⏫] 408MB -->
+                        <!-- Today Upload Total: [⏫] 1.32GB -->
                         <StackPanel Grid.Row="0" Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="14.5"
                                     Height="14.5"
@@ -427,7 +465,7 @@
                                        Foreground="{DynamicResource WidgetTotalBrush}" />
                         </StackPanel>
 
-                        <!-- Today Download Total: [⏬] 175MB -->
+                        <!-- Today Download Total: [⏬] 1.49GB -->
                         <StackPanel Grid.Row="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Border Width="14.5"
                                     Height="14.5"
@@ -452,14 +490,16 @@
                     </Grid>
                 </Grid>
 
-                <!-- Mode 2A: Upright Vertical Standing Capsule for Left/Right Edge (NO green bar!) -->
-                <!-- Upper Cap = ↑ Upload Speed | Lower Body = ↓ Download Speed                     -->
+                <!-- =============================================================== -->
+                <!-- Stage 2A: Upright Vertical Digital Capsule (46×98, Figure 1)    -->
+                <!-- Upper Cap = ▲ Upload Speed | Lower Body = Download Speed ▼      -->
+                <!-- =============================================================== -->
                 <Grid x:Name="CollapsedSidePanel"
                       Opacity="0"
                       IsHitTestVisible="False">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="1*" />
-                        <RowDefinition Height="4.5" />
+                        <RowDefinition Height="3.5" />
                         <RowDefinition Height="1*" />
                     </Grid.RowDefinitions>
 
@@ -502,7 +542,9 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- Mode 2B: Collapsed Top Edge Mini-Capsule (NO green dot/bar!) -->
+                <!-- =============================================================== -->
+                <!-- Stage 2B: Top Edge Compact Digital Capsule (148×36)             -->
+                <!-- =============================================================== -->
                 <Grid x:Name="CollapsedTopPanel"
                       Opacity="0"
                       IsHitTestVisible="False">
@@ -535,6 +577,86 @@
                                    FontWeight="Bold"
                                    VerticalAlignment="Center"
                                    Foreground="{DynamicResource WidgetSpeedBrush}" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- =============================================================== -->
+                <!-- Stage 1A: Tri-Fold Ultra-Slim Vertical Micro-Gauge (10×86)      -->
+                <!-- 5 Amber Upload Ticks (grow Up from waist) + 5 Cyan Download     -->
+                <!-- Ticks (grow Down from waist), barely 11px total edge footprint! -->
+                <!-- =============================================================== -->
+                <Grid x:Name="MicroSideGaugePanel"
+                      Opacity="0"
+                      IsHitTestVisible="False">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="1*" />
+                        <RowDefinition Height="3.5" />
+                        <RowDefinition Height="1*" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Upper Chamber: 5 Upload Ticks (Tick 4 at top dome .. Tick 0 at center waist) -->
+                    <StackPanel Grid.Row="0"
+                                VerticalAlignment="Bottom"
+                                HorizontalAlignment="Center"
+                                Margin="0,0,0,3.5">
+                        <Border x:Name="SideUpTick4" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideUpTick3" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideUpTick2" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideUpTick1" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideUpTick0" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                    </StackPanel>
+
+                    <!-- Lower Chamber: 5 Download Ticks (Tick 0 at center waist .. Tick 4 at bottom dome) -->
+                    <StackPanel Grid.Row="2"
+                                VerticalAlignment="Top"
+                                HorizontalAlignment="Center"
+                                Margin="0,3.5,0,0">
+                        <Border x:Name="SideDownTick0" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideDownTick1" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideDownTick2" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideDownTick3" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="SideDownTick4" Width="4.8" Height="4.4" CornerRadius="2.1" Margin="0,1.1" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                    </StackPanel>
+                </Grid>
+
+                <!-- =============================================================== -->
+                <!-- Stage 1B: Tri-Fold Ultra-Slim Top Edge Micro-Gauge (92×10)      -->
+                <!-- =============================================================== -->
+                <Grid x:Name="MicroTopGaugePanel"
+                      Opacity="0"
+                      IsHitTestVisible="False">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="1*" />
+                        <ColumnDefinition Width="3" />
+                        <ColumnDefinition Width="1*" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left Half: 5 Upload Ticks (grow Left from center) -->
+                    <StackPanel Grid.Column="0"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Margin="0,0,3,0">
+                        <Border x:Name="TopUpTick4" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopUpTick3" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopUpTick2" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopUpTick1" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopUpTick0" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource UpSpeedBrush}" Opacity="0.18" />
+                    </StackPanel>
+
+                    <Border Grid.Column="1" Width="1.2" Margin="0,2" Background="{DynamicResource GlassBorderBrush}" />
+
+                    <!-- Right Half: 5 Download Ticks (grow Right from center) -->
+                    <StackPanel Grid.Column="2"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Center"
+                                Margin="3,0,0,0">
+                        <Border x:Name="TopDownTick0" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopDownTick1" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopDownTick2" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopDownTick3" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
+                        <Border x:Name="TopDownTick4" Width="5.0" Height="4.6" CornerRadius="2.1" Margin="1.1,0" Background="{DynamicResource WidgetSpeedBrush}" Opacity="0.18" />
                     </StackPanel>
                 </Grid>
             </Grid>

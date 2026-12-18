@@ -74,6 +74,7 @@ public sealed class AppSettings
     // 0 = None, 1 = Left, 2 = Right, 3 = Top
     public int FloatingDockEdge { get; set; } = 0;
     public bool FloatingPinExpanded { get; set; } = false;
+    public bool FloatingTriFoldMode { get; set; } = true;
     public double FloatingOpacity { get; set; } = 0.86;
     public bool HideLocalConnections { get; set; } = false;
     public bool MinimizeToTrayOnClose { get; set; } = true;
@@ -152,6 +153,49 @@ public static class FormatUtils
         if (gb < 1024.0) return $"{gb:F1}GB";
         double tb = gb / 1024.0;
         return $"{tb:F2}TB";
+    }
+
+    /// <summary>
+    /// Maps live byte/sec throughput onto a 0..5 logarithmic 5-tick micro-capsule scale.
+    /// Sensitive enough to flag 50~200 KB/s background uploads (2 ticks) while spanning up to 10+ MB/s (5 ticks).
+    /// </summary>
+    public static int ComputeGaugeTickCount(long bytesPerSec)
+    {
+        if (bytesPerSec < 512) return 0;
+        if (bytesPerSec < 32L * 1024L) return 1;
+        if (bytesPerSec < 256L * 1024L) return 2;
+        if (bytesPerSec < 1536L * 1024L) return 3;
+        if (bytesPerSec < 10L * 1024L * 1024L) return 4;
+        return 5;
+    }
+
+    /// <summary>
+    /// Computes per-tick opacity [0..1] for tick index 0..4 (0 = closest to center waist, 4 = outermost tip),
+    /// providing smooth intra-bracket brightness modulation on the highest active tick.
+    /// </summary>
+    public static double ComputeGaugeTickOpacity(long bytesPerSec, int tickIndex, double unlitOpacity = 0.18)
+    {
+        ReadOnlySpan<long> thresholds = stackalloc long[]
+        {
+            512L,
+            32L * 1024L,
+            256L * 1024L,
+            1536L * 1024L,
+            10L * 1024L * 1024L,
+            50L * 1024L * 1024L,
+        };
+
+        if (tickIndex < 0 || tickIndex >= 5) return unlitOpacity;
+        long low = thresholds[tickIndex];
+        if (bytesPerSec < low) return unlitOpacity;
+
+        long high = thresholds[tickIndex + 1];
+        if (bytesPerSec >= high) return 1.0;
+
+        double logLow = Math.Log(low);
+        double logHigh = Math.Log(high);
+        double ratio = Math.Clamp((Math.Log(Math.Max(low, bytesPerSec)) - logLow) / (logHigh - logLow), 0.0, 1.0);
+        return 0.62 + 0.38 * ratio;
     }
 
     public static string FormatLimit(long bytesPerSec)

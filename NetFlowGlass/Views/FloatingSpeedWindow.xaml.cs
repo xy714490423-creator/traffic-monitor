@@ -3,6 +3,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Threading;
 using NetFlowGlass.Models;
 using NetFlowGlass.Services;
@@ -18,39 +19,80 @@ public enum FloatingDockSide : int
     Top = 3,
 }
 
+public enum FloatingCapsuleStage : int
+{
+    /// <summary>Stage 1 (Tri-Fold Resting Edge State): 10×86 vertical / 92×10 top micro-gauge ticks.</summary>
+    MicroGauge = 0,
+    /// <summary>Stage 2 (Tri-Fold Hover / Classic Resting State): 46×98 vertical / 148×36 top digital capsule.</summary>
+    CompactDigital = 1,
+    /// <summary>Stage 3 (Dragging / Free-Floating / Classic Hover): 228×56 large dual-chamber horizontal capsule.</summary>
+    ExpandedLarge = 2,
+}
+
 public partial class FloatingSpeedWindow : Window
 {
     private const double CanvasWidth = 252.0;
     private const double CanvasHeight = 120.0;
 
+    // Stage 3: Large Dual-Chamber Horizontal Capsule (Live Speed + Today Cumulative)
     private const double ExpandedCapsuleWidth = 228.0;
     private const double ExpandedCapsuleHeight = 56.0;
 
-    // Upright vertical standing capsule when docked on Left / Right screen edge!
+    // Stage 2: Upright Vertical Digital Capsule (Left/Right Edge) & Mini Top Digital Capsule
     private const double CollapsedSideWidth = 46.0;
     private const double CollapsedSideHeight = 98.0;
-
-    // Compact horizontal capsule when docked on Top screen edge
     private const double CollapsedTopWidth = 148.0;
     private const double CollapsedTopHeight = 36.0;
 
-    private const double EdgeGapDip = 3.0;
-    private const double SnapThresholdDip = 22.0;
-    private static readonly Duration AnimDuration = new(TimeSpan.FromMilliseconds(260));
+    // Stage 1: Tri-Fold Ultra-Slim Micro-Gauge Capsule (barely ~11px edge footprint, clears webpage scrollbar!)
+    private const double MicroSideWidth = 10.0;
+    private const double MicroSideHeight = 86.0;
+    private const double MicroTopWidth = 92.0;
+    private const double MicroTopHeight = 10.0;
+
+    private const double EdgeGapDip = 1.5;
+    private const double SnapThresholdDip = 26.0;
+    private const double DragStartThresholdDip = 3.5;
+
+    private static readonly Duration StandardMorphDuration = new(TimeSpan.FromMilliseconds(240));
+    private static readonly Duration SpringDragMorphDuration = new(TimeSpan.FromMilliseconds(285));
+    private static readonly Duration LiftDuration = new(TimeSpan.FromMilliseconds(170));
+    private static readonly Duration MagneticSnapDuration = new(TimeSpan.FromMilliseconds(185));
 
     private readonly ConfigAndHistoryStore _store;
     private readonly Action _showMainCallback;
     private readonly Action _toggleThemeCallback;
+    private readonly DispatcherTimer _hoverExpandTimer;
     private readonly DispatcherTimer _collapseTimer;
     private readonly DispatcherTimer _opacitySaveTimer;
 
+    private readonly Border[] _sideUpTicks;
+    private readonly Border[] _sideDownTicks;
+    private readonly Border[] _topUpTicks;
+    private readonly Border[] _topDownTicks;
+
     private FloatingDockSide _dockSide;
+    private FloatingCapsuleStage _currentStage = FloatingCapsuleStage.ExpandedLarge;
+    private bool _triFoldMode = true;
     private bool _pinExpanded;
-    private bool _isCollapsed;
-    private bool _isDragging;
     private bool _isSyncingSlider;
+    private bool _isSyncingModeMenu;
     private double _shellOpacity = 0.88;
     private bool _opacityDirty;
+    private bool _isDarkTheme = true;
+
+    // Non-blocking 60/120fps cursor-anchored drag state
+    private bool _isPointerDown;
+    private bool _isDraggingActive;
+    private FloatingDockSide _dragOriginDockSide;
+    private double _dragStartCursorDipX;
+    private double _dragStartCursorDipY;
+    private double _lastCursorDipX;
+    private double _lastCursorDipY;
+    private double _dragStartWidth;
+    private double _dragStartHeight;
+    private double _startGrabRatioX = 0.5;
+    private double _startGrabRatioY = 0.5;
 
     public FloatingSpeedWindow(ConfigAndHistoryStore store, Action showMainCallback, Action toggleThemeCallback)
     {
@@ -59,17 +101,43 @@ public partial class FloatingSpeedWindow : Window
         _showMainCallback = showMainCallback;
         _toggleThemeCallback = toggleThemeCallback;
 
-        _collapseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(360) };
+        _sideUpTicks = new[] { SideUpTick0, SideUpTick1, SideUpTick2, SideUpTick3, SideUpTick4 };
+        _sideDownTicks = new[] { SideDownTick0, SideDownTick1, SideDownTick2, SideDownTick3, SideDownTick4 };
+        _topUpTicks = new[] { TopUpTick0, TopUpTick1, TopUpTick2, TopUpTick3, TopUpTick4 };
+        _topDownTicks = new[] { TopDownTick0, TopDownTick1, TopDownTick2, TopDownTick3, TopDownTick4 };
+
+        // 120ms hover-intent debounce prevents accidental pops when sweeping mouse to browser scrollbar
+        _hoverExpandTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(120) };
+        _hoverExpandTimer.Tick += (_, _) =>
+        {
+            _hoverExpandTimer.Stop();
+            if (_isDraggingActive || _isPointerDown || !CapsuleRoot.IsMouseOver)
+                return;
+            if (_dockSide == FloatingDockSide.None || _pinExpanded)
+                return;
+
+            var targetHoverStage = _triFoldMode
+                ? FloatingCapsuleStage.CompactDigital
+                : FloatingCapsuleStage.ExpandedLarge;
+
+            if (_currentStage != targetHoverStage)
+            {
+                SetCapsuleStage(targetHoverStage, animate: true, useSpring: false);
+            }
+        };
+
+        _collapseTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(320) };
         _collapseTimer.Tick += (_, _) =>
         {
             _collapseTimer.Stop();
-            if (!_isDragging &&
+            if (!_isDraggingActive &&
+                !_isPointerDown &&
                 !CapsuleRoot.IsMouseOver &&
                 !(CapsuleContextMenu?.IsOpen ?? false) &&
                 _dockSide != FloatingDockSide.None &&
                 !_pinExpanded)
             {
-                SetCollapsedVisualState(true, animate: true);
+                SetCapsuleStage(GetRestingStageForCurrentMode(), animate: true, useSpring: false);
             }
         };
 
@@ -82,17 +150,18 @@ public partial class FloatingSpeedWindow : Window
 
         var s = _store.GetSettings();
         _dockSide = (FloatingDockSide)Math.Clamp(s.FloatingDockEdge, 0, 3);
+        _triFoldMode = s.FloatingTriFoldMode;
         _pinExpanded = s.FloatingPinExpanded;
         _shellOpacity = Math.Clamp(s.FloatingOpacity, 0.15, 1.0);
 
-        PinExpandedMenuItem.IsChecked = _pinExpanded;
+        SyncFoldModeMenuChecks();
         SyncOpacityControls(_shellOpacity);
         ApplyCapsuleTheme(ThemeManager.CurrentIsDark);
         UpdateCapsuleGeometry(CapsuleRoot.Width, CapsuleRoot.Height);
 
         WindowStartupLocation = WindowStartupLocation.Manual;
-        if (s.FloatingLeft >= -40 && s.FloatingTop >= -40 &&
-            s.FloatingLeft < SystemParameters.VirtualScreenWidth - 30 &&
+        if (s.FloatingLeft >= -60 && s.FloatingTop >= -60 &&
+            s.FloatingLeft < SystemParameters.VirtualScreenWidth - 20 &&
             s.FloatingTop < SystemParameters.VirtualScreenHeight - 20)
         {
             Left = s.FloatingLeft;
@@ -108,24 +177,46 @@ public partial class FloatingSpeedWindow : Window
         Loaded += (_, _) =>
         {
             ApplyDockAlignmentLayout();
-            if (_dockSide != FloatingDockSide.None && !_pinExpanded)
-            {
-                SetCollapsedVisualState(true, animate: false);
-            }
-            else
-            {
-                SetCollapsedVisualState(false, animate: false);
-                AlignWindowToDockedEdge();
-            }
+            SetCapsuleStage(GetRestingStageForCurrentMode(), animate: false, useSpring: false);
+            AlignWindowToDockedEdge();
         };
     }
 
+    private FloatingCapsuleStage GetRestingStageForCurrentMode()
+    {
+        if (_dockSide == FloatingDockSide.None || _pinExpanded)
+            return FloatingCapsuleStage.ExpandedLarge;
+
+        return _triFoldMode
+            ? FloatingCapsuleStage.MicroGauge
+            : FloatingCapsuleStage.CompactDigital;
+    }
+
+    private void SyncFoldModeMenuChecks()
+    {
+        _isSyncingModeMenu = true;
+        try
+        {
+            if (TriFoldModeMenuItem != null)
+                TriFoldModeMenuItem.IsChecked = _triFoldMode;
+            if (ClassicFoldModeMenuItem != null)
+                ClassicFoldModeMenuItem.IsChecked = !_triFoldMode;
+            if (PinExpandedMenuItem != null)
+                PinExpandedMenuItem.IsChecked = _pinExpanded;
+        }
+        finally
+        {
+            _isSyncingModeMenu = false;
+        }
+    }
+
     /// <summary>
-    /// Renders authentic 3D two-piece capsule gradients for BOTH Horizontal (Expanded)
-    /// and Upright Vertical (Left/Right Edge Docked) orientations.
+    /// Renders authentic 3D two-piece capsule gradients for Horizontal (Stage 3)
+    /// and Upright Vertical (Stage 1 Micro-Gauge & Stage 2 Digital) orientations.
     /// </summary>
     public void ApplyCapsuleTheme(bool isDark)
     {
+        _isDarkTheme = isDark;
         if (isDark)
         {
             // Horizontal Expanded Night Mode
@@ -173,7 +264,7 @@ public partial class FloatingSpeedWindow : Window
                 (0.00, "#E02F3C54"),
                 (0.45, "#D6212B40"),
                 (1.00, "#DC151C2B"));
-            VertWaistRingBorder.BorderBrush = MakeBrush("#22FFFFFF");
+            VertWaistRingBorder.BorderBrush = MakeBrush("#26FFFFFF");
 
             VertLeftSpecularBorder.Background = CreateHorizontalGradient(
                 (0.00, "#3EFFFFFF"),
@@ -193,9 +284,9 @@ public partial class FloatingSpeedWindow : Window
             TopMiniSpecularBorder.Background = TopSpecularHighlightBorder.Background;
 
             OuterCapsuleRimBorder.BorderBrush = CreateVerticalGradient(
-                (0.00, "#52FFFFFF"),
-                (0.50, "#28FFFFFF"),
-                (1.00, "#1A94A3B8"));
+                (0.00, "#56FFFFFF"),
+                (0.50, "#2AFFFFFF"),
+                (1.00, "#1E94A3B8"));
 
             CapsuleDropShadow.Color = Color.FromRgb(0, 0, 0);
             CapsuleDropShadow.Opacity = 0.36;
@@ -333,29 +424,61 @@ public partial class FloatingSpeedWindow : Window
         DockSideDownText.Text = compactDown;
         DockTopUpText.Text = compactUp;
         DockTopDownText.Text = compactDown;
+
+        double unlit = _isDarkTheme ? 0.18 : 0.22;
+        for (int i = 0; i < 5; i++)
+        {
+            double upOp = FormatUtils.ComputeGaugeTickOpacity(upBps, i, unlit);
+            double downOp = FormatUtils.ComputeGaugeTickOpacity(downBps, i, unlit);
+            _sideUpTicks[i].Opacity = upOp;
+            _topUpTicks[i].Opacity = upOp;
+            _sideDownTicks[i].Opacity = downOp;
+            _topDownTicks[i].Opacity = downOp;
+        }
     }
 
     public void ForceVisualModeForPreview(FloatingDockSide side, bool collapsed, double? previewOpacity = null)
     {
+        var stage = !collapsed
+            ? FloatingCapsuleStage.ExpandedLarge
+            : FloatingCapsuleStage.CompactDigital;
+        ForceStageForPreview(side, stage, triFoldMode: false, previewOpacity: previewOpacity);
+    }
+
+    public void ForceStageForPreview(
+        FloatingDockSide side,
+        FloatingCapsuleStage stage,
+        bool triFoldMode = true,
+        double? previewOpacity = null)
+    {
         _dockSide = side;
+        _triFoldMode = triFoldMode;
+        _pinExpanded = false;
+        SyncFoldModeMenuChecks();
         if (previewOpacity.HasValue)
         {
             SetCapsuleOpacity(previewOpacity.Value, persist: false);
         }
         ApplyDockAlignmentLayout();
-        SetCollapsedVisualState(collapsed, animate: false);
+        SetCapsuleStage(stage, animate: false, useSpring: false);
     }
 
     private void CapsuleRoot_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         UpdateCapsuleGeometry(e.NewSize.Width, e.NewSize.Height);
+
+        // Keep blooming capsule glued smoothly to the mouse cursor on every animation frame while dragging!
+        if (_isDraggingActive)
+        {
+            SyncWindowToCursorDuringDrag(e.NewSize.Width, e.NewSize.Height);
+        }
     }
 
     private void UpdateCapsuleGeometry(double w, double h)
     {
         if (w <= 2 || h <= 2) return;
-        // True 180-degree semicircular capsule ends for BOTH Vertical (h > w -> r = w/2)
-        // and Horizontal (w > h -> r = h/2) capsule orientations!
+        // True 180-degree semicircular capsule ends across Micro-Gauge (10×86, r=5),
+        // Upright Digital (46×98, r=23), and Large Horizontal (228×56, r=28)!
         double r = Math.Min(w, h) / 2.0;
         var fullRadius = new CornerRadius(r);
 
@@ -405,7 +528,7 @@ public partial class FloatingSpeedWindow : Window
         }
     }
 
-    private (double OffsetX, double OffsetY) GetCapsuleOffsetInsideWindow(FloatingDockSide side, double capW, double capH)
+    private static (double OffsetX, double OffsetY) GetCapsuleOffsetInsideWindow(FloatingDockSide side, double capW, double capH)
     {
         return side switch
         {
@@ -416,37 +539,63 @@ public partial class FloatingSpeedWindow : Window
         };
     }
 
-    private void SetCollapsedVisualState(bool collapse, bool animate = true)
+    private (double Width, double Height) GetDimensionsForStage(FloatingCapsuleStage stage)
     {
-        if (_dockSide == FloatingDockSide.None || _pinExpanded)
-            collapse = false;
+        bool isTop = _dockSide == FloatingDockSide.Top;
+        return stage switch
+        {
+            FloatingCapsuleStage.MicroGauge => isTop
+                ? (MicroTopWidth, MicroTopHeight)
+                : (MicroSideWidth, MicroSideHeight),
+            FloatingCapsuleStage.CompactDigital => isTop
+                ? (CollapsedTopWidth, CollapsedTopHeight)
+                : (CollapsedSideWidth, CollapsedSideHeight),
+            _ => (ExpandedCapsuleWidth, ExpandedCapsuleHeight),
+        };
+    }
 
-        _isCollapsed = collapse;
-        ApplyDockAlignmentLayout();
-        AlignWindowToDockedEdge();
+    private void SetCapsuleStage(FloatingCapsuleStage stage, bool animate = true, bool useSpring = false)
+    {
+        if (!_isDraggingActive && (_dockSide == FloatingDockSide.None || _pinExpanded))
+        {
+            stage = FloatingCapsuleStage.ExpandedLarge;
+        }
 
-        bool isTopDock = _dockSide == FloatingDockSide.Top;
-        double targetW = !collapse
-            ? ExpandedCapsuleWidth
-            : (isTopDock ? CollapsedTopWidth : CollapsedSideWidth);
-        double targetH = !collapse
-            ? ExpandedCapsuleHeight
-            : (isTopDock ? CollapsedTopHeight : CollapsedSideHeight);
+        FloatingCapsuleStage previousStage = _currentStage;
+        _currentStage = stage;
 
-        double targetHorizShellOpacity = collapse ? 0.0 : 1.0;
-        double targetVertShellOpacity = (collapse && !isTopDock) ? 1.0 : 0.0;
-        double targetTopShellOpacity = (collapse && isTopDock) ? 1.0 : 0.0;
+        if (!_isDraggingActive)
+        {
+            ApplyDockAlignmentLayout();
+            AlignWindowToDockedEdge();
+        }
 
-        double targetExpandedOpacity = collapse ? 0.0 : 1.0;
-        double targetSideOpacity = (collapse && !isTopDock) ? 1.0 : 0.0;
-        double targetTopOpacity = (collapse && isTopDock) ? 1.0 : 0.0;
-        double slideTargetX = collapse
-            ? (_dockSide == FloatingDockSide.Right ? 16.0 : (_dockSide == FloatingDockSide.Left ? -16.0 : 0.0))
-            : 0.0;
+        bool isTopDock = !_isDraggingActive && _dockSide == FloatingDockSide.Top;
+        var (targetW, targetH) = GetDimensionsForStage(stage);
 
-        ExpandedPanel.IsHitTestVisible = !collapse;
-        CollapsedSidePanel.IsHitTestVisible = collapse && !isTopDock;
-        CollapsedTopPanel.IsHitTestVisible = collapse && isTopDock;
+        bool isExpanded = stage == FloatingCapsuleStage.ExpandedLarge;
+        bool isCompactDigital = stage == FloatingCapsuleStage.CompactDigital;
+        bool isMicroGauge = stage == FloatingCapsuleStage.MicroGauge;
+
+        double targetHorizShellOpacity = isExpanded ? 1.0 : 0.0;
+        double targetVertShellOpacity = (!isExpanded && !isTopDock) ? 1.0 : 0.0;
+        double targetTopShellOpacity = (!isExpanded && isTopDock) ? 1.0 : 0.0;
+
+        double targetExpandedOpacity = isExpanded ? 1.0 : 0.0;
+        double targetSideDigitalOpacity = (isCompactDigital && !isTopDock) ? 1.0 : 0.0;
+        double targetTopDigitalOpacity = (isCompactDigital && isTopDock) ? 1.0 : 0.0;
+        double targetSideMicroOpacity = (isMicroGauge && !isTopDock) ? 1.0 : 0.0;
+        double targetTopMicroOpacity = (isMicroGauge && isTopDock) ? 1.0 : 0.0;
+
+        double slideTargetX = isExpanded
+            ? 0.0
+            : (_dockSide == FloatingDockSide.Right ? 14.0 : (_dockSide == FloatingDockSide.Left ? -14.0 : 0.0));
+
+        ExpandedPanel.IsHitTestVisible = isExpanded;
+        CollapsedSidePanel.IsHitTestVisible = isCompactDigital && !isTopDock;
+        CollapsedTopPanel.IsHitTestVisible = isCompactDigital && isTopDock;
+        MicroSideGaugePanel.IsHitTestVisible = isMicroGauge && !isTopDock;
+        MicroTopGaugePanel.IsHitTestVisible = isMicroGauge && isTopDock;
 
         if (!animate || !IsLoaded)
         {
@@ -458,7 +607,11 @@ public partial class FloatingSpeedWindow : Window
             ExpandedPanel.BeginAnimation(OpacityProperty, null);
             CollapsedSidePanel.BeginAnimation(OpacityProperty, null);
             CollapsedTopPanel.BeginAnimation(OpacityProperty, null);
+            MicroSideGaugePanel.BeginAnimation(OpacityProperty, null);
+            MicroTopGaugePanel.BeginAnimation(OpacityProperty, null);
             ExpandedSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+            LeftChamberSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+            RightChamberSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
 
             CapsuleRoot.Width = targetW;
             CapsuleRoot.Height = targetH;
@@ -466,35 +619,92 @@ public partial class FloatingSpeedWindow : Window
             VerticalShellGroup.Opacity = targetVertShellOpacity;
             TopCollapsedShellGroup.Opacity = targetTopShellOpacity;
             ExpandedPanel.Opacity = targetExpandedOpacity;
-            CollapsedSidePanel.Opacity = targetSideOpacity;
-            CollapsedTopPanel.Opacity = targetTopOpacity;
+            CollapsedSidePanel.Opacity = targetSideDigitalOpacity;
+            CollapsedTopPanel.Opacity = targetTopDigitalOpacity;
+            MicroSideGaugePanel.Opacity = targetSideMicroOpacity;
+            MicroTopGaugePanel.Opacity = targetTopMicroOpacity;
             ExpandedSlideTransform.X = slideTargetX;
+            LeftChamberSlideTransform.X = 0.0;
+            RightChamberSlideTransform.X = 0.0;
             UpdateCapsuleGeometry(targetW, targetH);
             return;
         }
 
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        Duration dur = useSpring ? SpringDragMorphDuration : StandardMorphDuration;
+        IEasingFunction sizeEase = useSpring
+            ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.22 }
+            : new CubicEase { EasingMode = EasingMode.EaseOut };
+        var smoothEase = new CubicEase { EasingMode = EasingMode.EaseOut };
 
-        AnimateDouble(CapsuleRoot, WidthProperty, targetW, ease);
-        AnimateDouble(CapsuleRoot, HeightProperty, targetH, ease);
-        AnimateDouble(HorizontalShellGroup, OpacityProperty, targetHorizShellOpacity, ease);
-        AnimateDouble(VerticalShellGroup, OpacityProperty, targetVertShellOpacity, ease);
-        AnimateDouble(TopCollapsedShellGroup, OpacityProperty, targetTopShellOpacity, ease);
-        AnimateDouble(ExpandedPanel, OpacityProperty, targetExpandedOpacity, ease);
-        AnimateDouble(CollapsedSidePanel, OpacityProperty, targetSideOpacity, ease);
-        AnimateDouble(CollapsedTopPanel, OpacityProperty, targetTopOpacity, ease);
-        AnimateDouble(ExpandedSlideTransform, TranslateTransform.XProperty, slideTargetX, ease);
+        AnimateDouble(CapsuleRoot, WidthProperty, targetW, dur, sizeEase);
+        AnimateDouble(CapsuleRoot, HeightProperty, targetH, dur, sizeEase);
+        AnimateDouble(HorizontalShellGroup, OpacityProperty, targetHorizShellOpacity, dur, smoothEase);
+        AnimateDouble(VerticalShellGroup, OpacityProperty, targetVertShellOpacity, dur, smoothEase);
+        AnimateDouble(TopCollapsedShellGroup, OpacityProperty, targetTopShellOpacity, dur, smoothEase);
+        AnimateDouble(ExpandedPanel, OpacityProperty, targetExpandedOpacity, dur, smoothEase);
+        AnimateDouble(CollapsedSidePanel, OpacityProperty, targetSideDigitalOpacity, dur, smoothEase);
+        AnimateDouble(CollapsedTopPanel, OpacityProperty, targetTopDigitalOpacity, dur, smoothEase);
+        AnimateDouble(MicroSideGaugePanel, OpacityProperty, targetSideMicroOpacity, dur, smoothEase);
+        AnimateDouble(MicroTopGaugePanel, OpacityProperty, targetTopMicroOpacity, dur, smoothEase);
+        AnimateDouble(ExpandedSlideTransform, TranslateTransform.XProperty, slideTargetX, dur, smoothEase);
+
+        // Staggered dual-chamber drawer reveal when blooming into Stage 3 (especially during drag!)
+        if (isExpanded && previousStage != FloatingCapsuleStage.ExpandedLarge)
+        {
+            LeftChamberSlideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation
+            {
+                From = 9.0,
+                To = 0.0,
+                Duration = dur,
+                EasingFunction = smoothEase,
+            });
+            RightChamberSlideTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation
+            {
+                From = -9.0,
+                To = 0.0,
+                Duration = dur,
+                EasingFunction = smoothEase,
+            });
+        }
+        else
+        {
+            AnimateDouble(LeftChamberSlideTransform, TranslateTransform.XProperty, 0.0, dur, smoothEase);
+            AnimateDouble(RightChamberSlideTransform, TranslateTransform.XProperty, 0.0, dur, smoothEase);
+        }
     }
 
-    private static void AnimateDouble(IAnimatable target, DependencyProperty prop, double toValue, IEasingFunction ease)
+    private void AnimateDragLift(bool lifted)
+    {
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        double targetScale = lifted ? 1.045 : 1.0;
+        double targetBlur = lifted ? 18.0 : 11.0;
+        double targetDepth = lifted ? 5.0 : 2.5;
+
+        AnimateDouble(CapsuleLiftScale, ScaleTransform.ScaleXProperty, targetScale, LiftDuration, ease);
+        AnimateDouble(CapsuleLiftScale, ScaleTransform.ScaleYProperty, targetScale, LiftDuration, ease);
+        AnimateDouble(CapsuleDropShadow, DropShadowEffect.BlurRadiusProperty, targetBlur, LiftDuration, ease);
+        AnimateDouble(CapsuleDropShadow, DropShadowEffect.ShadowDepthProperty, targetDepth, LiftDuration, ease);
+    }
+
+    private static void AnimateDouble(IAnimatable target, DependencyProperty prop, double toValue, Duration duration, IEasingFunction ease)
     {
         var anim = new DoubleAnimation
         {
             To = toValue,
-            Duration = AnimDuration,
+            Duration = duration,
             EasingFunction = ease,
         };
         target.BeginAnimation(prop, anim);
+    }
+
+    private void ClearWindowPositionAnimations()
+    {
+        double curL = Left;
+        double curT = Top;
+        BeginAnimation(LeftProperty, null);
+        BeginAnimation(TopProperty, null);
+        Left = curL;
+        Top = curT;
     }
 
     private Rect GetCurrentMonitorBoundsDip()
@@ -522,44 +732,97 @@ public partial class FloatingSpeedWindow : Window
         }
     }
 
-    private void AlignWindowToDockedEdge(Rect? precomputedArea = null)
+    private (double TargetLeft, double TargetTop) ComputeDockedWindowPosition(FloatingDockSide side, Rect area)
+    {
+        return side switch
+        {
+            FloatingDockSide.Left => (
+                area.Left,
+                Math.Clamp(Top, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8))),
+            FloatingDockSide.Right => (
+                area.Right - CanvasWidth,
+                Math.Clamp(Top, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8))),
+            FloatingDockSide.Top => (
+                Math.Clamp(Left, area.Left - 8, Math.Max(area.Left - 8, area.Right - CanvasWidth + 8)),
+                area.Top),
+            _ => (Left, Top),
+        };
+    }
+
+    private void AlignWindowToDockedEdge(Rect? precomputedArea = null, bool animateSnap = false)
     {
         if (_dockSide == FloatingDockSide.None) return;
+        ClearWindowPositionAnimations();
+
         var area = precomputedArea ?? GetCurrentMonitorBoundsDip();
+        var (targetLeft, targetTop) = ComputeDockedWindowPosition(_dockSide, area);
 
-        switch (_dockSide)
+        if (!animateSnap || !IsLoaded || (Math.Abs(Left - targetLeft) < 0.8 && Math.Abs(Top - targetTop) < 0.8))
         {
-            case FloatingDockSide.Left:
-                Left = area.Left;
-                Top = Math.Clamp(Top, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8));
-                break;
-
-            case FloatingDockSide.Right:
-                Left = area.Right - CanvasWidth;
-                Top = Math.Clamp(Top, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8));
-                break;
-
-            case FloatingDockSide.Top:
-                Top = area.Top;
-                Left = Math.Clamp(Left, area.Left - 8, Math.Max(area.Left - 8, area.Right - CanvasWidth + 8));
-                break;
+            Left = targetLeft;
+            Top = targetTop;
+            return;
         }
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var animX = new DoubleAnimation
+        {
+            To = targetLeft,
+            Duration = MagneticSnapDuration,
+            EasingFunction = ease,
+            FillBehavior = FillBehavior.Stop,
+        };
+        animX.Completed += (_, _) =>
+        {
+            BeginAnimation(LeftProperty, null);
+            Left = targetLeft;
+        };
+
+        var animY = new DoubleAnimation
+        {
+            To = targetTop,
+            Duration = MagneticSnapDuration,
+            EasingFunction = ease,
+            FillBehavior = FillBehavior.Stop,
+        };
+        animY.Completed += (_, _) =>
+        {
+            BeginAnimation(TopProperty, null);
+            Top = targetTop;
+        };
+
+        BeginAnimation(LeftProperty, animX);
+        BeginAnimation(TopProperty, animY);
     }
 
     private void CapsuleRoot_MouseEnter(object sender, MouseEventArgs e)
     {
         _collapseTimer.Stop();
-        if (_isCollapsed)
+        if (_isDraggingActive || _isPointerDown) return;
+        if (_dockSide == FloatingDockSide.None || _pinExpanded) return;
+
+        var targetHoverStage = _triFoldMode
+            ? FloatingCapsuleStage.CompactDigital
+            : FloatingCapsuleStage.ExpandedLarge;
+
+        if (_currentStage == FloatingCapsuleStage.MicroGauge)
         {
-            SetCollapsedVisualState(false, animate: true);
+            _hoverExpandTimer.Stop();
+            _hoverExpandTimer.Start();
+        }
+        else if (_currentStage != targetHoverStage && !_triFoldMode)
+        {
+            SetCapsuleStage(targetHoverStage, animate: true, useSpring: false);
         }
     }
 
     private void CapsuleRoot_MouseLeave(object sender, MouseEventArgs e)
     {
+        _hoverExpandTimer.Stop();
         if (_dockSide != FloatingDockSide.None &&
             !_pinExpanded &&
-            !_isDragging &&
+            !_isDraggingActive &&
+            !_isPointerDown &&
             !(CapsuleContextMenu?.IsOpen ?? false))
         {
             _collapseTimer.Stop();
@@ -571,6 +834,7 @@ public partial class FloatingSpeedWindow : Window
     {
         if (e.ClickCount >= 2)
         {
+            CancelPointerDragState();
             _showMainCallback();
             e.Handled = true;
             return;
@@ -578,39 +842,148 @@ public partial class FloatingSpeedWindow : Window
 
         if (e.ClickCount == 1 && e.ButtonState == MouseButtonState.Pressed)
         {
+            _hoverExpandTimer.Stop();
             _collapseTimer.Stop();
-            if (_isCollapsed)
-            {
-                SetCollapsedVisualState(false, animate: false);
-            }
+            ClearWindowPositionAnimations();
 
-            double beforeLeft = Left;
-            double beforeTop = Top;
-            _isDragging = true;
-            try
-            {
-                DragMove();
-            }
-            catch { }
-            finally
-            {
-                _isDragging = false;
-            }
+            Point ptWin = e.GetPosition(this);
+            Point ptCap = e.GetPosition(CapsuleRoot);
 
-            if (Math.Abs(Left - beforeLeft) > 0.5 || Math.Abs(Top - beforeTop) > 0.5)
-            {
-                EvaluateSnapAfterDrag();
-            }
+            _dragStartWidth = Math.Max(10.0, CapsuleRoot.ActualWidth);
+            _dragStartHeight = Math.Max(10.0, CapsuleRoot.ActualHeight);
+            _startGrabRatioX = Math.Clamp(ptCap.X / _dragStartWidth, 0.08, 0.92);
+            _startGrabRatioY = Math.Clamp(ptCap.Y / _dragStartHeight, 0.10, 0.90);
+
+            _dragOriginDockSide = _dockSide;
+            _dragStartCursorDipX = Left + ptWin.X;
+            _dragStartCursorDipY = Top + ptWin.Y;
+            _lastCursorDipX = _dragStartCursorDipX;
+            _lastCursorDipY = _dragStartCursorDipY;
+
+            _isPointerDown = true;
+            _isDraggingActive = false;
+            CapsuleRoot.CaptureMouse();
+            e.Handled = true;
+        }
+    }
+
+    private void CapsuleRoot_MouseMove(object sender, MouseEventArgs e)
+    {
+        if (!_isPointerDown) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            FinishPointerDrag();
+            return;
+        }
+
+        Point ptWin = e.GetPosition(this);
+        _lastCursorDipX = Left + ptWin.X;
+        _lastCursorDipY = Top + ptWin.Y;
+
+        if (!_isDraggingActive)
+        {
+            double dx = _lastCursorDipX - _dragStartCursorDipX;
+            double dy = _lastCursorDipY - _dragStartCursorDipY;
+            if (Math.Sqrt(dx * dx + dy * dy) < DragStartThresholdDip)
+                return;
+
+            // Begin full-framerate liquid-spring drag bloom into Stage 3 (228×56)!
+            _isDraggingActive = true;
+            _dockSide = FloatingDockSide.None;
+            ApplyDockAlignmentLayout();
+
+            double curW = Math.Max(10.0, CapsuleRoot.ActualWidth);
+            double curH = Math.Max(10.0, CapsuleRoot.ActualHeight);
+            SyncWindowToCursorDuringDrag(curW, curH);
+
+            AnimateDragLift(lifted: true);
+            SetCapsuleStage(FloatingCapsuleStage.ExpandedLarge, animate: true, useSpring: true);
+        }
+        else
+        {
+            double curW = Math.Max(10.0, CapsuleRoot.ActualWidth);
+            double curH = Math.Max(10.0, CapsuleRoot.ActualHeight);
+            SyncWindowToCursorDuringDrag(curW, curH);
+        }
+    }
+
+    private void SyncWindowToCursorDuringDrag(double curW, double curH)
+    {
+        double denomW = Math.Max(1.0, ExpandedCapsuleWidth - _dragStartWidth);
+        double growProgress = _dragStartWidth >= ExpandedCapsuleWidth - 1.0
+            ? 1.0
+            : Math.Clamp((curW - _dragStartWidth) / denomW, 0.0, 1.0);
+
+        // Smoothly bias the anchor ratio inward when pulling off Left/Right screen edges
+        // so the blooming 228px capsule grows gracefully onto the screen with 0.00px initial jump!
+        double targetRatioX = _dragOriginDockSide switch
+        {
+            FloatingDockSide.Right => Math.Max(_startGrabRatioX, 0.72),
+            FloatingDockSide.Left => Math.Min(_startGrabRatioX, 0.28),
+            _ => _startGrabRatioX,
+        };
+        double effectiveRatioX = _startGrabRatioX + (targetRatioX - _startGrabRatioX) * growProgress;
+
+        double offX = (CanvasWidth - curW) / 2.0;
+        double offY = (CanvasHeight - curH) / 2.0;
+
+        Left = _lastCursorDipX - offX - effectiveRatioX * curW;
+        Top = _lastCursorDipY - offY - _startGrabRatioY * curH;
+    }
+
+    private void CapsuleRoot_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+    {
+        if (!_isPointerDown) return;
+        FinishPointerDrag();
+        e.Handled = true;
+    }
+
+    private void CapsuleRoot_LostMouseCapture(object sender, MouseEventArgs e)
+    {
+        if (!_isPointerDown) return;
+        FinishPointerDrag();
+    }
+
+    private void CancelPointerDragState()
+    {
+        _isPointerDown = false;
+        if (_isDraggingActive)
+        {
+            _isDraggingActive = false;
+            AnimateDragLift(lifted: false);
+        }
+        if (CapsuleRoot.IsMouseCaptured)
+        {
+            CapsuleRoot.ReleaseMouseCapture();
+        }
+    }
+
+    private void FinishPointerDrag()
+    {
+        bool wasDragging = _isDraggingActive;
+        _isPointerDown = false;
+        _isDraggingActive = false;
+
+        if (CapsuleRoot.IsMouseCaptured)
+        {
+            CapsuleRoot.ReleaseMouseCapture();
+        }
+
+        if (wasDragging)
+        {
+            AnimateDragLift(lifted: false);
+            EvaluateSnapAfterDrag();
         }
     }
 
     private void EvaluateSnapAfterDrag()
     {
+        ClearWindowPositionAnimations();
         var area = GetCurrentMonitorBoundsDip();
         double capW = CapsuleRoot.ActualWidth > 10 ? CapsuleRoot.ActualWidth : ExpandedCapsuleWidth;
         double capH = CapsuleRoot.ActualHeight > 10 ? CapsuleRoot.ActualHeight : ExpandedCapsuleHeight;
 
-        var (oldOffX, oldOffY) = GetCapsuleOffsetInsideWindow(_dockSide, capW, capH);
+        var (oldOffX, oldOffY) = GetCapsuleOffsetInsideWindow(FloatingDockSide.None, capW, capH);
         double capsuleScreenLeft = Left + oldOffX;
         double capsuleScreenRight = capsuleScreenLeft + capW;
         double capsuleScreenTop = Top + oldOffY;
@@ -636,21 +1009,31 @@ public partial class FloatingSpeedWindow : Window
         _dockSide = newSide;
         ApplyDockAlignmentLayout();
 
+        double savedLeft;
+        double savedTop;
+
         if (_dockSide != FloatingDockSide.None)
         {
-            AlignWindowToDockedEdge(area);
+            // Compensate internal alignment shift inside the 252×120 window first so the magnetic glide starts seamlessly
+            var (newOffX, newOffY) = GetCapsuleOffsetInsideWindow(_dockSide, capW, capH);
+            Left = capsuleScreenLeft - newOffX;
+            Top = capsuleScreenTop - newOffY;
+
+            var (dockedLeft, dockedTop) = ComputeDockedWindowPosition(_dockSide, area);
+            savedLeft = dockedLeft;
+            savedTop = dockedTop;
+            AlignWindowToDockedEdge(area, animateSnap: true);
         }
         else
         {
             var (newOffX, newOffY) = GetCapsuleOffsetInsideWindow(FloatingDockSide.None, capW, capH);
             Left = capsuleScreenLeft - newOffX;
             Top = capsuleScreenTop - newOffY;
+            savedLeft = Left;
+            savedTop = Top;
         }
 
-        double savedLeft = Left;
-        double savedTop = Top;
         int savedEdge = (int)_dockSide;
-
         _store.UpdateSettings(s =>
         {
             s.FloatingLeft = savedLeft;
@@ -658,20 +1041,31 @@ public partial class FloatingSpeedWindow : Window
             s.FloatingDockEdge = savedEdge;
         });
 
-        if (_dockSide != FloatingDockSide.None && !_pinExpanded && !CapsuleRoot.IsMouseOver)
+        if (_dockSide != FloatingDockSide.None && !_pinExpanded)
         {
-            _collapseTimer.Stop();
-            _collapseTimer.Start();
+            if (!CapsuleRoot.IsMouseOver)
+            {
+                _collapseTimer.Stop();
+                _collapseTimer.Start();
+            }
+            else if (_triFoldMode)
+            {
+                // After magnetic snap finishes while cursor rests on edge, settle smoothly into Stage 2 vertical capsule
+                _collapseTimer.Stop();
+            }
         }
     }
 
     private void CapsuleContextMenu_Opened(object sender, RoutedEventArgs e)
     {
+        _hoverExpandTimer.Stop();
         _collapseTimer.Stop();
         SyncOpacityControls(_shellOpacity);
-        if (_isCollapsed)
+        SyncFoldModeMenuChecks();
+
+        if (_currentStage == FloatingCapsuleStage.MicroGauge)
         {
-            SetCollapsedVisualState(false, animate: true);
+            SetCapsuleStage(FloatingCapsuleStage.CompactDigital, animate: true, useSpring: false);
         }
     }
 
@@ -701,21 +1095,58 @@ public partial class FloatingSpeedWindow : Window
         }
     }
 
+    private void SelectTriFoldMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingModeMenu) return;
+        ApplyFoldModeChoice(triFold: true);
+    }
+
+    private void SelectClassicFoldMode_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingModeMenu) return;
+        ApplyFoldModeChoice(triFold: false);
+    }
+
+    private void ApplyFoldModeChoice(bool triFold)
+    {
+        _triFoldMode = triFold;
+        if (_pinExpanded)
+        {
+            _pinExpanded = false;
+        }
+        SyncFoldModeMenuChecks();
+        _store.UpdateSettings(s =>
+        {
+            s.FloatingTriFoldMode = _triFoldMode;
+            s.FloatingPinExpanded = _pinExpanded;
+        });
+
+        if (_dockSide != FloatingDockSide.None)
+        {
+            var target = CapsuleRoot.IsMouseOver
+                ? (_triFoldMode ? FloatingCapsuleStage.CompactDigital : FloatingCapsuleStage.ExpandedLarge)
+                : GetRestingStageForCurrentMode();
+            SetCapsuleStage(target, animate: true, useSpring: false);
+        }
+    }
+
     private void OpenMain_Click(object sender, RoutedEventArgs e) => _showMainCallback();
 
     private void ToggleTheme_Click(object sender, RoutedEventArgs e) => _toggleThemeCallback();
 
     private void TogglePinExpanded_Click(object sender, RoutedEventArgs e)
     {
+        if (_isSyncingModeMenu) return;
         _pinExpanded = PinExpandedMenuItem.IsChecked;
+        SyncFoldModeMenuChecks();
         _store.UpdateSettings(s => s.FloatingPinExpanded = _pinExpanded);
         if (_pinExpanded)
         {
-            SetCollapsedVisualState(false, animate: true);
+            SetCapsuleStage(FloatingCapsuleStage.ExpandedLarge, animate: true, useSpring: false);
         }
         else if (_dockSide != FloatingDockSide.None && !CapsuleRoot.IsMouseOver)
         {
-            SetCollapsedVisualState(true, animate: true);
+            SetCapsuleStage(GetRestingStageForCurrentMode(), animate: true, useSpring: false);
         }
     }
 
