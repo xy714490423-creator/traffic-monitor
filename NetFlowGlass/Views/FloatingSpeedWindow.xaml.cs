@@ -1,10 +1,12 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
+using NetFlowGlass.Interop;
 using NetFlowGlass.Models;
 using NetFlowGlass.Services;
 using NetFlowGlass.Themes;
@@ -176,10 +178,34 @@ public partial class FloatingSpeedWindow : Window
 
         Loaded += (_, _) =>
         {
+            EnsureToolWindowStealthApplied();
             ApplyDockAlignmentLayout();
             SetCapsuleStage(GetRestingStageForCurrentMode(), animate: false, useSpring: false);
             AlignWindowToDockedEdge();
         };
+
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible)
+            {
+                EnsureToolWindowStealthApplied();
+            }
+        };
+    }
+
+    protected override void OnSourceInitialized(EventArgs e)
+    {
+        base.OnSourceInitialized(e);
+        EnsureToolWindowStealthApplied();
+    }
+
+    private void EnsureToolWindowStealthApplied()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            DwmBackdropHelper.ApplyToolWindowStealth(hwnd);
+        }
     }
 
     private FloatingCapsuleStage GetRestingStageForCurrentMode()

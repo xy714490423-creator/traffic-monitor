@@ -1,12 +1,12 @@
 {
-    "version":  "1.0.6",
-    "displayVersion":  "v1.0.6",
-    "tagName":  "v1.0.6",
+    "version":  "1.0.7",
+    "displayVersion":  "v1.0.7",
+    "tagName":  "v1.0.7",
     "publishedAt":  "2026-12-18",
-    "downloadUrl":  "https://github.com/xy714490423-creator/traffic-monitor/releases/download/v1.0.6/TrafficMonitor-v1.0.6-win-x64.zip",
-    "sha256":  "2238BD8761F711B2B009B8FB68EDD825F0A604D11355C380558A98814CBB0CA8",
+    "downloadUrl":  "https://github.com/xy714490423-creator/traffic-monitor/releases/download/v1.0.7/TrafficMonitor-v1.0.7-win-x64.zip",
+    "sha256":  "3C16C7BF8A2C3648388A58B4105A30E0F6E78EFA740353915B408F2AB1268051",
     "notes":  [
-                  "在线更新静默升级优化：升级包改为纯内存流下载与 SHA-256 校验，当检测到本机目录已存在完好的 WinDivert64.sys 驱动时自动跳过向 %TEMP% 临时目录解压该驱动文件（缺失时仍自动补齐），彻底消除卡巴斯基等杀毒软件在临时目录的重复 RiskTool 提醒与驱动占用冲突。",
-                  "包含 v1.0.5 / v1.0.4 全部特性：大号双舱胶囊放大饱满排版、「三折叠」10×86px 五格对数微刻度贴边胶囊与满帧 Q 弹拖动变形动效。"
+                  "悬浮胶囊 Alt+Tab / Win+Tab 无感隐身：为「网速悬浮胶囊」补齐 Win32 WS_EX_TOOLWINDOW 桌面工具挂件扩展属性（并禁用唤醒抢焦点与 Aero Peek 虚框），桌面常驻三折叠悬停、拖动与右键菜单交互丝滑不变，切后台时不再出现多余黑色缩略卡片。",
+                  "新增安全静默热退出 IPC 通道（Local\\TrafficMonitor_Glass_Quit_Event），并继承 v1.0.6 纯内存 SHA-256 校验与免 %TEMP% 驱动落地静默升级特性。"
               ]
 }

@@ -12,8 +12,8 @@
     <AssemblyName>NetFlowMonitor</AssemblyName>
     <AssemblyTitle>流量监控</AssemblyTitle>
     <RootNamespace>NetFlowGlass</RootNamespace>
-    <Version>1.0.6</Version>
-    <FileVersion>1.0.6.0</FileVersion>
+    <Version>1.0.7</Version>
+    <FileVersion>1.0.7.0</FileVersion>
     <Product>流量监控</Product>
     <Description>流量监控 - 实时进程流量监控与防 PCDN 限速工具</Description>
     <Company>TrafficMonitor</Company>

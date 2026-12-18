@@ -9,6 +9,7 @@
         ResizeMode="NoResize"
         Topmost="True"
         ShowInTaskbar="False"
+        ShowActivated="False"
         Background="{x:Null}">
 
     <Window.Resources>

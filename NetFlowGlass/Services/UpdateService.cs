@@ -48,7 +48,7 @@ public static class UpdateService
     private static string ResolveAssemblyVersionString()
     {
         var v = typeof(UpdateService).Assembly.GetName().Version;
-        if (v == null) return "1.0.6";
+        if (v == null) return "1.0.7";
         return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
     }
 

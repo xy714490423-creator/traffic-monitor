@@ -205,7 +205,7 @@ public partial class MainWindow : Window
         Focus();
     }
 
-    private void ExitApplicationCompletely()
+    public void ExitApplicationCompletely()
     {
         _allowRealExit = true;
         _floatingWindow?.Close();

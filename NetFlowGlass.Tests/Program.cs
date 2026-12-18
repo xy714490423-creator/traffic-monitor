@@ -1,9 +1,13 @@
 using System.IO;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows;
+using System.Windows.Interop;
 using NetFlowGlass.Interop;
 using NetFlowGlass.Models;
 using NetFlowGlass.Services;
+using NetFlowGlass.Views;
 
 namespace NetFlowGlass.Tests;
 
@@ -27,6 +31,7 @@ internal static class Program
             TestTokenBucketShaperAccuracy();
             TestConfigAndHistoryStore();
             TestFormattingAndClassification();
+            TestFloatingCapsuleAltTabStealth();
 
             Console.WriteLine($"ALL_TESTS_PASSED ({_passed} assertions verified)");
             return 0;
@@ -233,10 +238,10 @@ internal static class Program
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.0.1"), "v1.0.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.1"), "v1.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "2.0.0"), "2.0.0 is newer than 1.0.0");
-        Assert(UpdateService.ParseNormalizedVersion(UpdateService.CurrentVersionString) >= new Version(1, 0, 6),
-            $"Assembly-bound CurrentVersionString must be >= 1.0.6, got {UpdateService.CurrentVersionString}");
-        Assert(!UpdateService.IsRemoteNewer(UpdateService.CurrentVersionString, "1.0.5"),
-            "CurrentVersionString must never treat older 1.0.5 as an update");
+        Assert(UpdateService.ParseNormalizedVersion(UpdateService.CurrentVersionString) >= new Version(1, 0, 7),
+            $"Assembly-bound CurrentVersionString must be >= 1.0.7, got {UpdateService.CurrentVersionString}");
+        Assert(!UpdateService.IsRemoteNewer(UpdateService.CurrentVersionString, "1.0.6"),
+            "CurrentVersionString must never treat older 1.0.6 as an update");
 
         // Smart driver-skip OTA extraction tests (prevents %TEMP% WinDivert64.sys antivirus alerts)
         string otaTestRoot = Path.Combine(Path.GetTempPath(), "NetFlow_SmartOtaUnitTest_" + Guid.NewGuid().ToString("N"));
@@ -349,5 +354,74 @@ internal static class Program
         Assert(Math.Abs(op0 - 1.0) < 0.001, "Lower bracket tick 0 is full 1.0 opacity at 150 KB/s");
         Assert(op1Low > 0.60 && op1High > op1Low && op1High <= 1.0, "Intra-bracket logarithmic brightness modulation");
         Assert(Math.Abs(op2Unlit - 0.18) < 0.001, "Higher unreached tick stays at unlit opacity");
+    }
+
+    private static void TestFloatingCapsuleAltTabStealth()
+    {
+        Exception? staError = null;
+        var thread = new Thread(() =>
+        {
+            string tmpDir = Path.Combine(Path.GetTempPath(), "NetFlow_AltTabStealthTest_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                // 1. Verify a plain unowned visible window WITHOUT WS_EX_TOOLWINDOW IS eligible for Alt+Tab
+                var normalWin = new Window
+                {
+                    Title = "NormalVisibleWindow",
+                    Width = 120,
+                    Height = 80,
+                    Left = -32000,
+                    Top = -32000,
+                    ShowActivated = false,
+                };
+                normalWin.Show();
+                IntPtr normalHwnd = new WindowInteropHelper(normalWin).Handle;
+                Assert(normalHwnd != IntPtr.Zero, "Normal test HWND created");
+                Assert(DwmBackdropHelper.IsWindowEligibleForAltTab(normalHwnd),
+                    "Unmodified visible window must be eligible for Alt+Tab before stealth style");
+
+                // Applying tool-window stealth must immediately disqualify it from Alt+Tab
+                Assert(DwmBackdropHelper.ApplyToolWindowStealth(normalHwnd),
+                    "ApplyToolWindowStealth sets WS_EX_TOOLWINDOW and clears WS_EX_APPWINDOW");
+                Assert(!DwmBackdropHelper.IsWindowEligibleForAltTab(normalHwnd),
+                    "Stealth tool window must NOT be eligible for Alt+Tab");
+                normalWin.Close();
+
+                // 2. Verify actual FloatingSpeedWindow instance automatically applies WS_EX_TOOLWINDOW on Show()
+                // and remains excluded from Alt+Tab even across Hide() -> Show() toggles!
+                var store = new ConfigAndHistoryStore(tmpDir);
+                var capsule = new FloatingSpeedWindow(store, () => { }, () => { })
+                {
+                    Left = -32000,
+                    Top = -32000,
+                };
+                capsule.Show();
+                IntPtr capsuleHwnd = new WindowInteropHelper(capsule).Handle;
+                Assert(capsuleHwnd != IntPtr.Zero, "FloatingSpeedWindow HWND created");
+                Assert(!capsule.ShowActivated, "FloatingSpeedWindow has ShowActivated=false");
+                Assert(!DwmBackdropHelper.IsWindowEligibleForAltTab(capsuleHwnd),
+                    "FloatingSpeedWindow must be invisible to Alt+Tab immediately on Show()");
+
+                capsule.Hide();
+                capsule.Show();
+                Assert(!DwmBackdropHelper.IsWindowEligibleForAltTab(capsuleHwnd),
+                    "FloatingSpeedWindow must stay invisible to Alt+Tab after Hide/Show cycle");
+                capsule.Close();
+            }
+            catch (Exception ex)
+            {
+                staError = ex;
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDir, recursive: true); } catch { }
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+
+        if (staError != null)
+            throw new Exception("STA Alt+Tab stealth test failed", staError);
     }
 }

@@ -14,9 +14,11 @@ public partial class App : Application
 {
     private const string MutexName = @"Local\TrafficMonitor_Glass_SingleInstance_Mutex";
     private const string WakeEventName = @"Local\TrafficMonitor_Glass_WakeMain_Event";
+    private const string QuitEventName = @"Local\TrafficMonitor_Glass_Quit_Event";
 
     private Mutex? _singleInstanceMutex;
     private EventWaitHandle? _wakeEvent;
+    private EventWaitHandle? _quitEvent;
     private CancellationTokenSource? _wakeListenerCts;
 
     protected override void OnStartup(StartupEventArgs e)
@@ -87,15 +89,23 @@ public partial class App : Application
         if (!isCaptureMode && !isCaptureCapsuleMode)
         {
             _wakeEvent = new EventWaitHandle(false, EventResetMode.AutoReset, WakeEventName);
+            _quitEvent = new EventWaitHandle(false, EventResetMode.AutoReset, QuitEventName);
             _wakeListenerCts = new CancellationTokenSource();
             var token = _wakeListenerCts.Token;
+            var handles = new WaitHandle[] { _wakeEvent, _quitEvent };
             Task.Run(() =>
             {
                 while (!token.IsCancellationRequested)
                 {
-                    if (_wakeEvent.WaitOne(500))
+                    int signaled = WaitHandle.WaitAny(handles, 500);
+                    if (signaled == 0)
                     {
                         Dispatcher.InvokeAsync(() => mainWin.BringToFrontFromTray());
+                    }
+                    else if (signaled == 1)
+                    {
+                        Dispatcher.InvokeAsync(() => mainWin.ExitApplicationCompletely());
+                        break;
                     }
                 }
             }, token);
@@ -402,6 +412,7 @@ public partial class App : Application
     {
         _wakeListenerCts?.Cancel();
         _wakeEvent?.Dispose();
+        _quitEvent?.Dispose();
         try
         {
             _singleInstanceMutex?.ReleaseMutex();

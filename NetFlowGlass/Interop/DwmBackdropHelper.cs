@@ -10,11 +10,15 @@ namespace NetFlowGlass.Interop;
 public static class DwmBackdropHelper
 {
     private const int GWL_STYLE = -16;
+    private const int GWL_EXSTYLE = -20;
     private const int WS_CAPTION = 0x00C00000;
     private const int WS_SYSMENU = 0x00080000;
     private const int WS_THICKFRAME = 0x00040000;
     private const int WS_MINIMIZEBOX = 0x00020000;
     private const int WS_MAXIMIZEBOX = 0x00010000;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_APPWINDOW = 0x00040000;
+    private const uint GA_ROOTOWNER = 3;
 
     private const uint SWP_NOSIZE = 0x0001;
     private const uint SWP_NOMOVE = 0x0002;
@@ -31,6 +35,7 @@ public static class DwmBackdropHelper
 
     private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
 
+    private const int DWMWA_EXCLUDED_FROM_PEEK = 12;
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_BORDER_COLOR = 34;
@@ -142,6 +147,68 @@ public static class DwmBackdropHelper
 
     [DllImport("dwmapi.dll")]
     private static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS pMarInset);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetAncestor(IntPtr hwnd, uint gaFlags);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetLastActivePopup(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool IsWindowVisible(IntPtr hWnd);
+
+    /// <summary>
+    /// Marks a top-level floating widget window with WS_EX_TOOLWINDOW (and clears WS_EX_APPWINDOW)
+    /// while excluding it from Aero Peek, ensuring it stays 100% invisible in Windows Alt+Tab and Win+Tab.
+    /// </summary>
+    public static bool ApplyToolWindowStealth(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+
+        int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+        int newExStyle = (exStyle | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
+        if (newExStyle != exStyle)
+        {
+            SetWindowLong(hwnd, GWL_EXSTYLE, newExStyle);
+            SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
+
+        int excludePeek = 1;
+        DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK, ref excludePeek, sizeof(int));
+
+        int verifyExStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+        return (verifyExStyle & WS_EX_TOOLWINDOW) != 0 && (verifyExStyle & WS_EX_APPWINDOW) == 0;
+    }
+
+    /// <summary>
+    /// Evaluates Windows Explorer's Alt+Tab switcher eligibility algorithm for a given HWND.
+    /// </summary>
+    public static bool IsWindowEligibleForAltTab(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero || !IsWindowVisible(hwnd))
+            return false;
+
+        int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
+        if ((exStyle & WS_EX_APPWINDOW) != 0)
+            return true;
+
+        if ((exStyle & WS_EX_TOOLWINDOW) != 0)
+            return false;
+
+        IntPtr hwndWalk = IntPtr.Zero;
+        IntPtr hwndTry = GetAncestor(hwnd, GA_ROOTOWNER);
+        while (hwndTry != hwndWalk && hwndTry != IntPtr.Zero)
+        {
+            hwndWalk = hwndTry;
+            hwndTry = GetLastActivePopup(hwndWalk);
+            if (IsWindowVisible(hwndTry))
+                break;
+        }
+
+        return hwndWalk == hwnd;
+    }
 
     public static void HandleTitleBarDrag(Window window, MouseButtonEventArgs e, bool allowMaximizeToggle = false)
     {
