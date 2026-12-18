@@ -42,8 +42,15 @@ public sealed record UpdateCheckResult(
 
 public static class UpdateService
 {
-    public const string CurrentVersionString = "1.0.3";
-    public const string CurrentDisplayVersion = "v1.0.3";
+    public static readonly string CurrentVersionString = ResolveAssemblyVersionString();
+    public static readonly string CurrentDisplayVersion = $"v{CurrentVersionString}";
+
+    private static string ResolveAssemblyVersionString()
+    {
+        var v = typeof(UpdateService).Assembly.GetName().Version;
+        if (v == null) return "1.0.5";
+        return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+    }
 
     public const string ManifestUrl =
         "https://raw.githubusercontent.com/xy714490423-creator/traffic-monitor/main/release-manifest.json";

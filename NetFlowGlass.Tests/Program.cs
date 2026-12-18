@@ -232,6 +232,10 @@ internal static class Program
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.0.1"), "v1.0.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "v1.1"), "v1.1 is newer than 1.0.0");
         Assert(UpdateService.IsRemoteNewer("1.0.0", "2.0.0"), "2.0.0 is newer than 1.0.0");
+        Assert(UpdateService.ParseNormalizedVersion(UpdateService.CurrentVersionString) >= new Version(1, 0, 5),
+            $"Assembly-bound CurrentVersionString must be >= 1.0.5, got {UpdateService.CurrentVersionString}");
+        Assert(!UpdateService.IsRemoteNewer(UpdateService.CurrentVersionString, "1.0.4"),
+            "CurrentVersionString must never treat older 1.0.4 as an update");
 
         // Idle & System non-throttlable kernel check + widget speed formatting
         Assert(FormatUtils.IsNonThrottlableKernelProcess("Idle"), "Idle is non-throttlable");

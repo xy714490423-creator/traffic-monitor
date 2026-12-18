@@ -210,7 +210,7 @@ public partial class App : Application
         };
         capDayExpanded.Show();
         capDayExpanded.ForceStageForPreview(Views.FloatingDockSide.None, Views.FloatingCapsuleStage.ExpandedLarge, triFoldMode: true, previewOpacity: 0.90);
-        capDayExpanded.UpdateMetrics(7588, 2621, 183_500_800, 427_819_008);
+        capDayExpanded.UpdateMetrics(102_246, 358, 4_896_262_717, 1_524_713_390);
 
         // 2. Day Mode — Stage 2: Upright Vertical Digital Capsule (46×98)
         var capDayCollapsed = new Views.FloatingSpeedWindow(store, () => { }, () => { })

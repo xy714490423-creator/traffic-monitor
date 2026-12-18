@@ -75,6 +75,7 @@ public partial class MainWindow : Window
         Closing += MainWindow_Closing;
 
         InitializeSystemTray();
+        UpdateCheckBtn.Content = $"{UpdateService.CurrentDisplayVersion} 更新";
         SyncTopBarButtons();
         UpdateDateRangeButtonLabel();
 
