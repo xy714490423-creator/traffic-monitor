@@ -25,6 +25,8 @@
                            FontSize="15"
                            FontWeight="SemiBold"
                            VerticalAlignment="Center"
+                           Margin="0,0,8,0"
+                           TextTrimming="CharacterEllipsis"
                            Foreground="{DynamicResource PrimaryTextBrush}" />
                 <Button Grid.Column="1"
                         Content="✕"
@@ -34,12 +36,15 @@
                         Click="Cancel_Click" />
             </Grid>
 
-            <TextBlock x:Name="BodyText"
-                       FontSize="13.5"
-                       LineHeight="21"
-                       TextWrapping="Wrap"
-                       Margin="0,2,0,20"
-                       Foreground="{DynamicResource SecondaryTextBrush}" />
+            <ScrollViewer MaxHeight="340"
+                          VerticalScrollBarVisibility="Auto"
+                          Margin="0,2,0,20">
+                <TextBlock x:Name="BodyText"
+                           FontSize="13.5"
+                           LineHeight="21"
+                           TextWrapping="Wrap"
+                           Foreground="{DynamicResource SecondaryTextBrush}" />
+            </ScrollViewer>
 
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
                 <Button x:Name="CancelBtn"
@@ -47,12 +52,14 @@
                         MinWidth="76"
                         Height="32"
                         Margin="0,0,10,0"
+                        IsCancel="True"
                         Style="{StaticResource SecondaryGlassButtonStyle}"
                         Click="Cancel_Click" />
                 <Button x:Name="ConfirmBtn"
                         Content="确定"
                         MinWidth="82"
                         Height="32"
+                        IsDefault="True"
                         Style="{StaticResource PrimaryAmberButtonStyle}"
                         Click="Confirm_Click" />
             </StackPanel>

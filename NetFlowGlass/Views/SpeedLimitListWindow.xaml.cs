@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
@@ -13,8 +15,10 @@ public partial class SpeedLimitListWindow : Window
 {
     private readonly ConfigAndHistoryStore _store;
     private readonly ProcessMetadataCache _metaCache;
+    private List<SpeedLimitRuleRowViewModel> _cachedRows = new();
     private string _sortCol = "Up";
     private bool _sortDesc = true;
+    private volatile bool _isClosed;
 
     public SpeedLimitListWindow(ConfigAndHistoryStore store, ProcessMetadataCache metaCache)
     {
@@ -24,20 +28,29 @@ public partial class SpeedLimitListWindow : Window
 
         SourceInitialized += (_, _) => DwmBackdropHelper.ApplyFrostedGlass(this, ThemeManager.CurrentIsDark);
         _store.RulesChanged += OnRulesChanged;
-        Closed += (_, _) => _store.RulesChanged -= OnRulesChanged;
 
         RefreshList();
     }
 
+    protected override void OnClosed(EventArgs e)
+    {
+        _isClosed = true;
+        _store.RulesChanged -= OnRulesChanged;
+        base.OnClosed(e);
+    }
+
     private void OnRulesChanged()
     {
+        if (_isClosed) return;
         Dispatcher.InvokeAsync(RefreshList);
     }
 
     private void RefreshList()
     {
+        if (_isClosed) return;
+
         var rules = _store.GetRulesSnapshot();
-        var rows = rules.Select(r =>
+        _cachedRows = rules.Select(r =>
         {
             var meta = _metaCache.ResolveFromStored(r.Id, r.ExeName, r.DisplayName, r.ExePath);
             return new SpeedLimitRuleRowViewModel
@@ -45,43 +58,71 @@ public partial class SpeedLimitListWindow : Window
                 Rule = r,
                 Icon = meta.Icon,
             };
-        });
+        }).ToList();
 
-        rows = (_sortCol, _sortDesc) switch
+        ApplySortAndBind();
+    }
+
+    private void ApplySortAndBind()
+    {
+        if (_isClosed) return;
+
+        UpdateSortHeaderGlyphs();
+
+        IEnumerable<SpeedLimitRuleRowViewModel> rows = (_sortCol, _sortDesc) switch
         {
-            ("Name", false) => rows.OrderBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Name", true)  => rows.OrderByDescending(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Down", false) => rows.OrderBy(x => x.Rule.DownloadLimitBytesPerSec),
-            ("Down", true)  => rows.OrderByDescending(x => x.Rule.DownloadLimitBytesPerSec),
-            ("Up", false)   => rows.OrderBy(x => x.Rule.UploadLimitBytesPerSec),
-            _               => rows.OrderByDescending(x => x.Rule.UploadLimitBytesPerSec),
+            ("Name", false) => _cachedRows.OrderBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
+            ("Name", true)  => _cachedRows.OrderByDescending(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
+            ("Down", false) => _cachedRows
+                .OrderByDescending(x => x.Rule.IsBlocked)
+                .ThenBy(x => x.Rule.DownloadLimitBytesPerSec <= 0 ? long.MaxValue : x.Rule.DownloadLimitBytesPerSec)
+                .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
+            ("Down", true)  => _cachedRows
+                .OrderByDescending(x => x.Rule.IsBlocked)
+                .ThenByDescending(x => x.Rule.DownloadLimitBytesPerSec)
+                .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
+            ("Up", false)   => _cachedRows
+                .OrderByDescending(x => x.Rule.IsBlocked)
+                .ThenBy(x => x.Rule.UploadLimitBytesPerSec <= 0 ? long.MaxValue : x.Rule.UploadLimitBytesPerSec)
+                .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
+            _               => _cachedRows
+                .OrderByDescending(x => x.Rule.IsBlocked)
+                .ThenByDescending(x => x.Rule.UploadLimitBytesPerSec)
+                .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
         };
 
         var finalList = rows.ToList();
-        CountText.Text = finalList.Count.ToString();
+        CountText.Text = finalList.Count.ToString(CultureInfo.InvariantCulture);
         RulesItemsControl.ItemsSource = finalList;
         EmptyStatePanel.Visibility = finalList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateSortHeaderGlyphs()
+    {
+        SortNameBtn.Content = "程序名称  " + (_sortCol == "Name" ? (_sortDesc ? "▼" : "▲") : "⇅");
+        SortDownBtn.Content = "限制下载  " + (_sortCol == "Down" ? (_sortDesc ? "▼" : "▲") : "⇅");
+        SortUpBtn.Content = "限制上传  " + (_sortCol == "Up" ? (_sortDesc ? "▼" : "▲") : "⇅");
     }
 
     private void SortByName_Click(object sender, RoutedEventArgs e)
     {
         _sortDesc = _sortCol == "Name" ? !_sortDesc : false;
         _sortCol = "Name";
-        RefreshList();
+        ApplySortAndBind();
     }
 
     private void SortByDown_Click(object sender, RoutedEventArgs e)
     {
         _sortDesc = _sortCol == "Down" ? !_sortDesc : true;
         _sortCol = "Down";
-        RefreshList();
+        ApplySortAndBind();
     }
 
     private void SortByUp_Click(object sender, RoutedEventArgs e)
     {
         _sortDesc = _sortCol == "Up" ? !_sortDesc : true;
         _sortCol = "Up";
-        RefreshList();
+        ApplySortAndBind();
     }
 
     private void AddPcdnPresets_Click(object sender, RoutedEventArgs e)
@@ -102,13 +143,25 @@ public partial class SpeedLimitListWindow : Window
         var ofd = new OpenFileDialog
         {
             Title = "选择需要限速的应用程序 (.exe)",
-            Filter = "可执行程序 (*.exe)|*.exe|所有文件 (*.*)|*.*",
+            Filter = "可执行程序 (*.exe)|*.exe",
             CheckFileExists = true,
         };
 
         if (ofd.ShowDialog(this) != true) return;
 
+        if (!string.Equals(Path.GetExtension(ofd.FileName), ".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            GlassMessageDialog.ShowInfo(this, "无效文件", "请选择扩展名为 .exe 的可执行程序文件。");
+            return;
+        }
+
         var meta = _metaCache.ResolveByPath(ofd.FileName, checkFileExists: true);
+        if (string.IsNullOrWhiteSpace(meta.ExeName) || FormatUtils.IsNonThrottlableKernelProcess(meta.ExeName))
+        {
+            GlassMessageDialog.ShowInfo(this, "不可限速", "该系统内核进程或无效程序不支持添加限速规则。");
+            return;
+        }
+
         var existing = _store.FindMatchingRule(meta.ExeName, meta.ExePath);
         var dlg = new EditSpeedLimitDialog(meta.ExeName, meta.DisplayName, meta.ExePath, meta.Category, meta.Icon, existing)
         {
@@ -117,9 +170,15 @@ public partial class SpeedLimitListWindow : Window
         if (dlg.ShowDialog() == true)
         {
             if (dlg.RequestRemove && existing != null)
+            {
                 _store.RemoveRule(existing.Id);
+            }
             else if (dlg.ResultRule != null)
+            {
+                if (existing != null && !string.Equals(existing.Id, dlg.ResultRule.Id, StringComparison.OrdinalIgnoreCase))
+                    _store.RemoveRule(existing.Id);
                 _store.UpsertRule(dlg.ResultRule);
+            }
         }
     }
 

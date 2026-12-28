@@ -33,24 +33,36 @@ public sealed class SpeedLimitRule
     public bool IsBlocked { get; set; }
     public bool Enabled { get; set; } = true;
 
-    public static string ComputeId(string exeName, string exePath, bool matchByFileName)
+    public static string ComputeId(string? exeName, string? exePath, bool matchByFileName)
     {
-        if (matchByFileName || string.IsNullOrWhiteSpace(exePath))
+        string safeName = (exeName ?? "").Trim();
+        string safePath = (exePath ?? "").Trim();
+        if (matchByFileName)
         {
-            return "name:" + exeName.Trim().ToLowerInvariant();
+            return "name:" + safeName.ToLowerInvariant();
         }
-        return "path:" + exePath.Trim().ToLowerInvariant();
+        return "path:" + (string.IsNullOrWhiteSpace(safePath) ? safeName : safePath).ToLowerInvariant();
     }
 
-    public bool Matches(string exeName, string exePath)
+    public bool Matches(string? exeName, string? exePath)
     {
         if (!Enabled) return false;
-        if (MatchByFileName || string.IsNullOrWhiteSpace(ExePath))
+
+        string targetName = (exeName ?? "").Trim();
+        string targetPath = (exePath ?? "").Trim();
+        string ruleName = (ExeName ?? "").Trim();
+        string rulePath = (ExePath ?? "").Trim();
+
+        if (MatchByFileName)
         {
-            return string.Equals(ExeName, exeName, StringComparison.OrdinalIgnoreCase);
+            return !string.IsNullOrWhiteSpace(ruleName) &&
+                   !string.IsNullOrWhiteSpace(targetName) &&
+                   string.Equals(ruleName, targetName, StringComparison.OrdinalIgnoreCase);
         }
-        return !string.IsNullOrWhiteSpace(exePath) &&
-               string.Equals(ExePath, exePath, StringComparison.OrdinalIgnoreCase);
+
+        return !string.IsNullOrWhiteSpace(rulePath) &&
+               !string.IsNullOrWhiteSpace(targetPath) &&
+               string.Equals(rulePath, targetPath, StringComparison.OrdinalIgnoreCase);
     }
 }
 
@@ -71,6 +83,8 @@ public sealed class AppSettings
     public bool ShowFloatingWidget { get; set; } = false;
     public double FloatingLeft { get; set; } = -1;
     public double FloatingTop { get; set; } = -1;
+    public bool HasSavedFloatingPosition { get; set; } = false;
+    public bool FloatingPositionIsPhysicalPx { get; set; } = false;
     // 0 = None, 1 = Left, 2 = Right, 3 = Top
     public int FloatingDockEdge { get; set; } = 0;
     public bool FloatingPinExpanded { get; set; } = false;
@@ -131,11 +145,11 @@ public static class FormatUtils
         if (bytesPerSec <= 0) return "0B";
         if (bytesPerSec < 1000) return $"{bytesPerSec}B";
         double kb = bytesPerSec / 1024.0;
-        if (kb < 10.0) return $"{kb:F1}K";
-        if (kb < 1000.0) return $"{kb:F0}K";
+        if (kb < 9.95) return $"{kb:F1}K";
+        if (kb < 999.5) return $"{kb:F0}K";
         double mb = kb / 1024.0;
-        if (mb < 10.0) return $"{mb:F1}M";
-        if (mb < 1000.0) return $"{mb:F0}M";
+        if (mb < 9.95) return $"{mb:F1}M";
+        if (mb < 999.5) return $"{mb:F0}M";
         double gb = mb / 1024.0;
         return $"{gb:F1}G";
     }
@@ -221,44 +235,55 @@ public static class FormatUtils
         return $"{tb:F2}TB";
     }
 
-    public static AppCategory ClassifyExecutable(string exeName, string exePath, bool checkFileExists = false)
+    public static AppCategory ClassifyExecutable(
+        string? exeName,
+        string? exePath,
+        bool checkFileExists = false,
+        bool? knownFileExists = null)
     {
-        if (string.Equals(exeName, "System", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(exeName, "Idle", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(exeName, "Registry", StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(exeName, "MemCompression", StringComparison.OrdinalIgnoreCase))
+        string safeName = (exeName ?? "").Trim();
+        string safePath = (exePath ?? "").Trim();
+
+        if (string.Equals(safeName, "System", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(safeName, "Idle", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(safeName, "Registry", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(safeName, "MemCompression", StringComparison.OrdinalIgnoreCase))
         {
             return AppCategory.SystemApp;
         }
 
-        if (!string.IsNullOrWhiteSpace(exePath))
+        if (safeName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) ||
+            safePath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
         {
-            if (checkFileExists && !File.Exists(exePath))
+            return AppCategory.InvalidApp;
+        }
+
+        if (!string.IsNullOrWhiteSpace(safePath))
+        {
+            bool fileMissing = knownFileExists.HasValue
+                ? !knownFileExists.Value
+                : (checkFileExists && !File.Exists(safePath));
+            if (fileMissing)
             {
                 return AppCategory.InvalidApp;
             }
 
             string winDir = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
-            if (!string.IsNullOrWhiteSpace(winDir) &&
-                exePath.StartsWith(winDir, StringComparison.OrdinalIgnoreCase))
+            if (!string.IsNullOrWhiteSpace(winDir))
             {
-                return AppCategory.SystemApp;
+                string winDirPrefix = winDir.TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+                string normalizedPath = safePath.Replace('/', Path.DirectorySeparatorChar);
+                if (normalizedPath.StartsWith(winDirPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    return AppCategory.SystemApp;
+                }
             }
-
-            if (exePath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
-            {
-                return AppCategory.InvalidApp;
-            }
-        }
-        else if (exeName.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
-        {
-            return AppCategory.InvalidApp;
         }
 
         return AppCategory.ThirdParty;
     }
 
-    public static bool IsNonThrottlableKernelProcess(string exeName, string? appKey = null)
+    public static bool IsNonThrottlableKernelProcess(string? exeName, string? appKey = null)
     {
         if (!string.IsNullOrWhiteSpace(appKey) &&
             (string.Equals(appKey, "sys:idle", StringComparison.OrdinalIgnoreCase) ||
@@ -267,16 +292,18 @@ public static class FormatUtils
             return true;
         }
 
-        return string.Equals(exeName, "Idle", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(exeName, "System", StringComparison.OrdinalIgnoreCase);
+        string safeName = (exeName ?? "").Trim();
+        return string.Equals(safeName, "Idle", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(safeName, "System", StringComparison.OrdinalIgnoreCase);
     }
 
-    public static bool IsCriticalSystemOrSecurityApp(string exeName, AppCategory category)
+    public static bool IsCriticalSystemOrSecurityApp(string? exeName, AppCategory category)
     {
         if (category == AppCategory.SystemApp) return true;
-        string lower = exeName.ToLowerInvariant();
+        string lower = (exeName ?? "").Trim().ToLowerInvariant();
         return lower is "avp.exe" or "avpui.exe" or "ksde.exe" or "ksdeui.exe"
             or "msmpeng.exe" or "nissrv.exe" or "lsass.exe" or "services.exe"
-            or "svchost.exe" or "wininit.exe" or "csrss.exe" or "system";
+            or "svchost.exe" or "wininit.exe" or "csrss.exe" or "system"
+            or "hipsdaemon.exe" or "hipsmain.exe" or "hipstray.exe" or "hrfw.exe";
     }
 }

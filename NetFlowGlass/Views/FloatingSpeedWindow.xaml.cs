@@ -1,3 +1,5 @@
+using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -6,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Threading;
+using Microsoft.Win32;
 using NetFlowGlass.Interop;
 using NetFlowGlass.Models;
 using NetFlowGlass.Services;
@@ -55,6 +58,68 @@ public partial class FloatingSpeedWindow : Window
     private const double EdgeGapDip = 1.5;
     private const double SnapThresholdDip = 26.0;
     private const double DragStartThresholdDip = 3.5;
+    private const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+    private const int MDT_EFFECTIVE_DPI = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WIN32_POINT
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WIN32_RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MONITORINFO
+    {
+        public int cbSize;
+        public WIN32_RECT rcMonitor;
+        public WIN32_RECT rcWork;
+        public uint dwFlags;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetWindowRect(IntPtr hWnd, out WIN32_RECT lpRect);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out WIN32_POINT lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(WIN32_POINT pt, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetWindowPos(
+        IntPtr hWnd,
+        IntPtr hWndInsertAfter,
+        int X,
+        int Y,
+        int cx,
+        int cy,
+        uint uFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(
+        IntPtr hmonitor,
+        int dpiType,
+        out uint dpiX,
+        out uint dpiY);
 
     private static readonly Duration StandardMorphDuration = new(TimeSpan.FromMilliseconds(240));
     private static readonly Duration SpringDragMorphDuration = new(TimeSpan.FromMilliseconds(285));
@@ -82,6 +147,24 @@ public partial class FloatingSpeedWindow : Window
     private double _shellOpacity = 0.88;
     private bool _opacityDirty;
     private bool _isDarkTheme = true;
+    private bool _allowShutdownClose;
+    private bool _isClosed;
+    private bool _displayEventsSubscribed;
+    private bool _isConstructing = true;
+    private bool _sourceInitialized;
+    private bool _explicitManualPositionBeforeShow;
+    private bool _restoredSavedPosition;
+    private double _restoredSavedLeft;
+    private double _restoredSavedTop;
+    private (int PhysX, int PhysY)? _pendingPhysicalRestore;
+    private int _snapAnimationGeneration;
+
+    // Cached live metrics for hidden zero-overhead & instant stage-switch refresh
+    private long _cachedDownBps;
+    private long _cachedUpBps;
+    private long _cachedTodayDownBytes;
+    private long _cachedTodayUpBytes;
+    private bool _hasCachedMetrics;
 
     // Non-blocking 60/120fps cursor-anchored drag state
     private bool _isPointerDown;
@@ -113,7 +196,7 @@ public partial class FloatingSpeedWindow : Window
         _hoverExpandTimer.Tick += (_, _) =>
         {
             _hoverExpandTimer.Stop();
-            if (_isDraggingActive || _isPointerDown || !CapsuleRoot.IsMouseOver)
+            if (_isClosed || !IsVisible || _isDraggingActive || _isPointerDown || !CapsuleRoot.IsMouseOver)
                 return;
             if (_dockSide == FloatingDockSide.None || _pinExpanded)
                 return;
@@ -132,7 +215,9 @@ public partial class FloatingSpeedWindow : Window
         _collapseTimer.Tick += (_, _) =>
         {
             _collapseTimer.Stop();
-            if (!_isDraggingActive &&
+            if (!_isClosed &&
+                IsVisible &&
+                !_isDraggingActive &&
                 !_isPointerDown &&
                 !CapsuleRoot.IsMouseOver &&
                 !(CapsuleContextMenu?.IsOpen ?? false) &&
@@ -154,7 +239,7 @@ public partial class FloatingSpeedWindow : Window
         _dockSide = (FloatingDockSide)Math.Clamp(s.FloatingDockEdge, 0, 3);
         _triFoldMode = s.FloatingTriFoldMode;
         _pinExpanded = s.FloatingPinExpanded;
-        _shellOpacity = Math.Clamp(s.FloatingOpacity, 0.15, 1.0);
+        _shellOpacity = double.IsFinite(s.FloatingOpacity) ? Math.Clamp(s.FloatingOpacity, 0.15, 1.0) : 0.86;
 
         SyncFoldModeMenuChecks();
         SyncOpacityControls(_shellOpacity);
@@ -162,41 +247,483 @@ public partial class FloatingSpeedWindow : Window
         UpdateCapsuleGeometry(CapsuleRoot.Width, CapsuleRoot.Height);
 
         WindowStartupLocation = WindowStartupLocation.Manual;
-        if (s.FloatingLeft >= -60 && s.FloatingTop >= -60 &&
-            s.FloatingLeft < SystemParameters.VirtualScreenWidth - 20 &&
-            s.FloatingTop < SystemParameters.VirtualScreenHeight - 20)
+        bool hasCandidatePosition = s.HasSavedFloatingPosition &&
+                                    double.IsFinite(s.FloatingLeft) &&
+                                    double.IsFinite(s.FloatingTop) &&
+                                    !(s.FloatingLeft == -1 && s.FloatingTop == -1);
+        if (hasCandidatePosition)
         {
-            Left = s.FloatingLeft;
-            Top = s.FloatingTop;
+            if (s.FloatingPositionIsPhysicalPx)
+            {
+                if (Math.Abs(s.FloatingLeft) <= 1_000_000 && Math.Abs(s.FloatingTop) <= 1_000_000)
+                {
+                    int physX = (int)Math.Round(s.FloatingLeft);
+                    int physY = (int)Math.Round(s.FloatingTop);
+                    if (IsPhysicalPositionVisibleOnAnyMonitor(physX, physY))
+                    {
+                        _pendingPhysicalRestore = (physX, physY);
+                    }
+                    else
+                    {
+                        RecoverToPrimaryBottomRight();
+                    }
+                }
+                else
+                {
+                    RecoverToPrimaryBottomRight();
+                }
+            }
+            else if (IsPositionVisibleOnAnyMonitor(s.FloatingLeft, s.FloatingTop))
+            {
+                Left = s.FloatingLeft;
+                Top = s.FloatingTop;
+                _restoredSavedPosition = true;
+                _restoredSavedLeft = s.FloatingLeft;
+                _restoredSavedTop = s.FloatingTop;
+            }
+            else
+            {
+                RecoverToPrimaryBottomRight();
+            }
         }
         else
         {
-            Left = SystemParameters.WorkArea.Right - CanvasWidth - 12;
-            Top = SystemParameters.WorkArea.Bottom - CanvasHeight - 18;
-            _dockSide = FloatingDockSide.None;
+            RecoverToPrimaryBottomRight();
         }
 
         Loaded += (_, _) =>
         {
+            if (_isClosed) return;
             EnsureToolWindowStealthApplied();
+            ApplyPendingPhysicalRestore();
+            if (!_displayEventsSubscribed)
+            {
+                _displayEventsSubscribed = true;
+                SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
+            }
+
+            // Re-verify legacy DIP saved startup position with true per-monitor HwndSource DPI transform
+            if (_restoredSavedPosition &&
+                Math.Abs(Left - _restoredSavedLeft) < 0.5 &&
+                Math.Abs(Top - _restoredSavedTop) < 0.5 &&
+                !IsPositionVisibleOnAnyMonitor(Left, Top))
+            {
+                RecoverToPrimaryBottomRight();
+            }
+
             ApplyDockAlignmentLayout();
-            SetCapsuleStage(GetRestingStageForCurrentMode(), animate: false, useSpring: false);
-            AlignWindowToDockedEdge();
+            SetCapsuleStage(
+                GetRestingStageForCurrentMode(),
+                animate: false,
+                useSpring: false,
+                realignWindow: !_explicitManualPositionBeforeShow);
+            if (!_explicitManualPositionBeforeShow)
+            {
+                AlignWindowToDockedEdge();
+            }
+            if (_hasCachedMetrics)
+            {
+                ApplyMetricsToActiveStage();
+            }
         };
 
         IsVisibleChanged += (_, _) =>
         {
+            if (_isClosed) return;
             if (IsVisible)
             {
                 EnsureToolWindowStealthApplied();
+                if (_hasCachedMetrics)
+                {
+                    ApplyMetricsToActiveStage();
+                }
+            }
+            else
+            {
+                SuspendActiveInteractionsAndTimers();
             }
         };
+
+        _isConstructing = false;
+    }
+
+    protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
+    {
+        base.OnPropertyChanged(e);
+
+        if (!_isConstructing &&
+            !_sourceInitialized &&
+            Visibility != Visibility.Visible &&
+            (e.Property == LeftProperty || e.Property == TopProperty) &&
+            e.NewValue is double d &&
+            double.IsFinite(d) &&
+            new WindowInteropHelper(this).Handle == IntPtr.Zero)
+        {
+            _explicitManualPositionBeforeShow = true;
+            _pendingPhysicalRestore = null;
+            _restoredSavedPosition = false;
+        }
+    }
+
+    public void CloseForShutdown()
+    {
+        _allowShutdownClose = true;
+        Close();
+    }
+
+    protected override void OnClosing(CancelEventArgs e)
+    {
+        if (!_allowShutdownClose)
+        {
+            e.Cancel = true;
+            Hide();
+            _store.UpdateSettings(s => s.ShowFloatingWidget = false);
+            return;
+        }
+        base.OnClosing(e);
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        _isClosed = true;
+        SuspendActiveInteractionsAndTimers();
+        if (_displayEventsSubscribed)
+        {
+            _displayEventsSubscribed = false;
+            SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+        }
+        base.OnClosed(e);
+    }
+
+    private void SuspendActiveInteractionsAndTimers()
+    {
+        ClearWindowPositionAnimations();
+        _hoverExpandTimer.Stop();
+        _collapseTimer.Stop();
+        _opacitySaveTimer.Stop();
+        CancelPointerDragState();
+        FlushOpacitySettingIfDirty();
+    }
+
+    private static (double ScaleX, double ScaleY) GetMonitorScaleForPoint(int physX, int physY)
+    {
+        try
+        {
+            IntPtr hMon = MonitorFromPoint(new WIN32_POINT { X = physX, Y = physY }, MONITOR_DEFAULTTONEAREST);
+            if (hMon != IntPtr.Zero &&
+                GetDpiForMonitor(hMon, MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == 0 &&
+                dpiX > 0 &&
+                dpiY > 0)
+            {
+                return (dpiX / 96.0, dpiY / 96.0);
+            }
+        }
+        catch
+        {
+            // Fall back to 96 DPI (1.0x) if shcore.dll is unavailable
+        }
+        return (1.0, 1.0);
+    }
+
+    private static System.Drawing.Rectangle GetPrimaryWorkingAreaPhysical()
+    {
+        try
+        {
+            var primary = System.Windows.Forms.Screen.PrimaryScreen;
+            if (primary != null && !primary.WorkingArea.IsEmpty)
+                return primary.WorkingArea;
+        }
+        catch
+        {
+            // Fall back to Win32 primary monitor query below
+        }
+
+        try
+        {
+            IntPtr hPrimary = MonitorFromPoint(new WIN32_POINT { X = 0, Y = 0 }, MONITOR_DEFAULTTONEAREST);
+            if (hPrimary != IntPtr.Zero)
+            {
+                var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                if (GetMonitorInfo(hPrimary, ref mi))
+                {
+                    return System.Drawing.Rectangle.FromLTRB(
+                        mi.rcWork.Left,
+                        mi.rcWork.Top,
+                        mi.rcWork.Right,
+                        mi.rcWork.Bottom);
+                }
+            }
+        }
+        catch
+        {
+            // Fall through to SystemParameters.WorkArea fallback
+        }
+
+        return System.Drawing.Rectangle.Empty;
+    }
+
+    private void RecoverToPrimaryBottomRight()
+    {
+        ClearWindowPositionAnimations();
+        _dockSide = FloatingDockSide.None;
+
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            var wa = GetPrimaryWorkingAreaPhysical();
+            if (!wa.IsEmpty && wa.Width > 0 && wa.Height > 0)
+            {
+                var (primScaleX, primScaleY) = GetMonitorScaleForPoint(
+                    wa.Left + wa.Width / 2,
+                    wa.Top + wa.Height / 2);
+                int targetW = Math.Max(1, (int)Math.Round(CanvasWidth * primScaleX));
+                int targetH = Math.Max(1, (int)Math.Round(CanvasHeight * primScaleY));
+                int marginX = (int)Math.Round(12 * primScaleX);
+                int marginY = (int)Math.Round(18 * primScaleY);
+                int physX = Math.Max(wa.Left, wa.Right - targetW - marginX);
+                int physY = Math.Max(wa.Top, wa.Bottom - targetH - marginY);
+
+                SetWindowPos(
+                    hwnd,
+                    IntPtr.Zero,
+                    physX,
+                    physY,
+                    targetW,
+                    targetH,
+                    SWP_NOZORDER | SWP_NOACTIVATE);
+
+                // If crossing from a higher-DPI disconnected monitor triggered WM_DPICHANGED and nudged rect, lock exact primary target.
+                if (GetWindowRect(hwnd, out var afterRc) &&
+                    (afterRc.Left != physX ||
+                     afterRc.Top != physY ||
+                     (afterRc.Right - afterRc.Left) != targetW ||
+                     (afterRc.Bottom - afterRc.Top) != targetH))
+                {
+                    SetWindowPos(
+                        hwnd,
+                        IntPtr.Zero,
+                        physX,
+                        physY,
+                        targetW,
+                        targetH,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+                return;
+            }
+        }
+
+        var primary = SystemParameters.WorkArea;
+        Left = primary.Right - CanvasWidth - 12;
+        Top = primary.Bottom - CanvasHeight - 18;
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        if (_isClosed) return;
+        Dispatcher.BeginInvoke(HandleDisplaySettingsChangedOnUi);
+    }
+
+    private void HandleDisplaySettingsChangedOnUi()
+    {
+        if (_isClosed || _isDraggingActive) return;
+
+        bool visible;
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var rc))
+        {
+            visible = IsPhysicalRectVisibleOnAnyMonitor(rc.Left, rc.Top, rc.Right - rc.Left, rc.Bottom - rc.Top);
+        }
+        else
+        {
+            visible = IsPositionVisibleOnAnyMonitor(Left, Top);
+        }
+
+        if (!visible)
+        {
+            RecoverToPrimaryBottomRight();
+            ApplyDockAlignmentLayout();
+            SetCapsuleStage(GetRestingStageForCurrentMode(), animate: false, useSpring: false);
+            return;
+        }
+
+        if (_dockSide != FloatingDockSide.None)
+        {
+            AlignWindowToDockedEdge(animateSnap: false);
+        }
+        else
+        {
+            ClampFreeFloatingInsideMonitor(GetCurrentMonitorBoundsDip());
+        }
+    }
+
+    private void ClampFreeFloatingInsideMonitor(Rect area)
+    {
+        ClearWindowPositionAnimations();
+        var (freeOffX, freeOffY) = GetCapsuleOffsetInsideWindow(FloatingDockSide.None, ExpandedCapsuleWidth, ExpandedCapsuleHeight);
+        double pillLeft = Left + freeOffX;
+        double pillTop = Top + freeOffY;
+        double clampedLeft = Math.Clamp(pillLeft, area.Left + 2.0, Math.Max(area.Left + 2.0, area.Right - ExpandedCapsuleWidth - 2.0));
+        double clampedTop = Math.Clamp(pillTop, area.Top + 2.0, Math.Max(area.Top + 2.0, area.Bottom - ExpandedCapsuleHeight - 2.0));
+        Left = clampedLeft - freeOffX;
+        Top = clampedTop - freeOffY;
+    }
+
+    private Rect ConvertPhysicalRectToDip(int left, int top, int right, int bottom)
+    {
+        var target = HwndSource.FromVisual(this)?.CompositionTarget;
+        if (target != null)
+        {
+            Matrix m = target.TransformFromDevice;
+            Point tl = m.Transform(new Point(left, top));
+            Point br = m.Transform(new Point(right, bottom));
+            return new Rect(tl, br);
+        }
+
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+        return new Rect(
+            left / scaleX,
+            top / scaleY,
+            Math.Max(0, right - left) / scaleX,
+            Math.Max(0, bottom - top) / scaleY);
+    }
+
+    private bool IsPositionVisibleOnAnyMonitor(double leftDip, double topDip)
+    {
+        if (!double.IsFinite(leftDip) || !double.IsFinite(topDip))
+            return false;
+
+        var windowRectDip = new Rect(leftDip, topDip, CanvasWidth, CanvasHeight);
+        try
+        {
+            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+            {
+                var wa = screen.WorkingArea;
+                var workDip = ConvertPhysicalRectToDip(wa.Left, wa.Top, wa.Right, wa.Bottom);
+                var intersect = Rect.Intersect(windowRectDip, workDip);
+                if (!intersect.IsEmpty && intersect.Width >= 24.0 && intersect.Height >= 24.0)
+                    return true;
+            }
+            return false;
+        }
+        catch
+        {
+            var intersect = Rect.Intersect(windowRectDip, SystemParameters.WorkArea);
+            return !intersect.IsEmpty && intersect.Width >= 24.0 && intersect.Height >= 24.0;
+        }
+    }
+
+    private static bool IsPhysicalRectVisibleOnAnyMonitor(int physLeft, int physTop, int physWidth, int physHeight)
+    {
+        var winRect = new System.Drawing.Rectangle(physLeft, physTop, Math.Max(1, physWidth), Math.Max(1, physHeight));
+        try
+        {
+            foreach (var screen in System.Windows.Forms.Screen.AllScreens)
+            {
+                var intersect = System.Drawing.Rectangle.Intersect(winRect, screen.WorkingArea);
+                if (!intersect.IsEmpty && intersect.Width >= 24 && intersect.Height >= 24)
+                    return true;
+            }
+            return false;
+        }
+        catch
+        {
+            var wa = System.Windows.Forms.Screen.PrimaryScreen?.WorkingArea ?? default;
+            if (wa.IsEmpty) return false;
+            var intersect = System.Drawing.Rectangle.Intersect(winRect, wa);
+            return !intersect.IsEmpty && intersect.Width >= 24 && intersect.Height >= 24;
+        }
+    }
+
+    private static bool IsPhysicalPositionVisibleOnAnyMonitor(int physX, int physY)
+        => IsPhysicalRectVisibleOnAnyMonitor(physX, physY, (int)CanvasWidth, (int)CanvasHeight);
+
+    private void ApplyPendingPhysicalRestore()
+    {
+        if (_explicitManualPositionBeforeShow || !_pendingPhysicalRestore.HasValue)
+        {
+            _pendingPhysicalRestore = null;
+            return;
+        }
+
+        var (physX, physY) = _pendingPhysicalRestore.Value;
+        _pendingPhysicalRestore = null;
+
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero)
+            return;
+
+        var (targetScaleX, targetScaleY) = GetMonitorScaleForPoint(
+            physX + (int)(CanvasWidth / 2),
+            physY + (int)(CanvasHeight / 2));
+        int targetW = Math.Max(1, (int)Math.Round(CanvasWidth * targetScaleX));
+        int targetH = Math.Max(1, (int)Math.Round(CanvasHeight * targetScaleY));
+
+        SetWindowPos(
+            hwnd,
+            IntPtr.Zero,
+            physX,
+            physY,
+            targetW,
+            targetH,
+            SWP_NOZORDER | SWP_NOACTIVATE);
+
+        // If crossing mixed-DPI monitors triggered WM_DPICHANGED and altered origin or size, lock exact target physical rect.
+        if (GetWindowRect(hwnd, out var afterRc) &&
+            (afterRc.Left != physX ||
+             afterRc.Top != physY ||
+             (afterRc.Right - afterRc.Left) != targetW ||
+             (afterRc.Bottom - afterRc.Top) != targetH))
+        {
+            SetWindowPos(
+                hwnd,
+                IntPtr.Zero,
+                physX,
+                physY,
+                targetW,
+                targetH,
+                SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+    }
+
+    private (int PhysX, int PhysY) CapturePhysicalPositionForSave(double targetLeftDip, double targetTopDip)
+    {
+        double curLeftDip = Left;
+        double curTopDip = Top;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
+        double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+
+        var target = HwndSource.FromVisual(this)?.CompositionTarget;
+        if (target != null)
+        {
+            Matrix toDevice = target.TransformToDevice;
+            if (toDevice.M11 > 0 && double.IsFinite(toDevice.M11)) scaleX = toDevice.M11;
+            if (toDevice.M22 > 0 && double.IsFinite(toDevice.M22)) scaleY = toDevice.M22;
+        }
+
+        IntPtr hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var rc))
+        {
+            double deltaX = double.IsFinite(targetLeftDip) && double.IsFinite(curLeftDip)
+                ? (targetLeftDip - curLeftDip) * scaleX
+                : 0.0;
+            double deltaY = double.IsFinite(targetTopDip) && double.IsFinite(curTopDip)
+                ? (targetTopDip - curTopDip) * scaleY
+                : 0.0;
+            return (rc.Left + (int)Math.Round(deltaX), rc.Top + (int)Math.Round(deltaY));
+        }
+
+        return ((int)Math.Round(targetLeftDip * scaleX), (int)Math.Round(targetTopDip * scaleY));
     }
 
     protected override void OnSourceInitialized(EventArgs e)
     {
         base.OnSourceInitialized(e);
+        _sourceInitialized = true;
         EnsureToolWindowStealthApplied();
+        ApplyPendingPhysicalRestore();
     }
 
     private void EnsureToolWindowStealthApplied()
@@ -391,6 +918,11 @@ public partial class FloatingSpeedWindow : Window
             CapsuleDropShadow.Color = Color.FromRgb(15, 23, 42);
             CapsuleDropShadow.Opacity = 0.22;
         }
+
+        if (_hasCachedMetrics && IsVisible && !_isClosed)
+        {
+            ApplyMetricsToActiveStage();
+        }
     }
 
     public void SetCapsuleOpacity(double opacity, bool persist = true)
@@ -438,28 +970,57 @@ public partial class FloatingSpeedWindow : Window
 
     public void UpdateMetrics(long downBps, long upBps, long todayDownBytes, long todayUpBytes)
     {
-        LiveUpText.Text = FormatUtils.FormatWidgetSpeed(upBps);
-        LiveDownText.Text = FormatUtils.FormatWidgetSpeed(downBps);
+        _cachedDownBps = downBps;
+        _cachedUpBps = upBps;
+        _cachedTodayDownBytes = todayDownBytes;
+        _cachedTodayUpBytes = todayUpBytes;
+        _hasCachedMetrics = true;
 
-        TodayUpText.Text = FormatUtils.FormatWidgetTotalBytes(todayUpBytes);
-        TodayDownText.Text = FormatUtils.FormatWidgetTotalBytes(todayDownBytes);
+        if (!IsVisible || _isClosed) return;
 
-        string compactUp = FormatUtils.FormatCompactDockSpeed(upBps);
-        string compactDown = FormatUtils.FormatCompactDockSpeed(downBps);
-        DockSideUpText.Text = compactUp;
-        DockSideDownText.Text = compactDown;
-        DockTopUpText.Text = compactUp;
-        DockTopDownText.Text = compactDown;
+        ApplyMetricsToActiveStage();
+    }
 
-        double unlit = _isDarkTheme ? 0.18 : 0.22;
-        for (int i = 0; i < 5; i++)
+    private void ApplyMetricsToActiveStage()
+    {
+        switch (_currentStage)
         {
-            double upOp = FormatUtils.ComputeGaugeTickOpacity(upBps, i, unlit);
-            double downOp = FormatUtils.ComputeGaugeTickOpacity(downBps, i, unlit);
-            _sideUpTicks[i].Opacity = upOp;
-            _topUpTicks[i].Opacity = upOp;
-            _sideDownTicks[i].Opacity = downOp;
-            _topDownTicks[i].Opacity = downOp;
+            case FloatingCapsuleStage.ExpandedLarge:
+                LiveUpText.Text = FormatUtils.FormatWidgetSpeed(_cachedUpBps);
+                LiveDownText.Text = FormatUtils.FormatWidgetSpeed(_cachedDownBps);
+                TodayUpText.Text = FormatUtils.FormatWidgetTotalBytes(_cachedTodayUpBytes);
+                TodayDownText.Text = FormatUtils.FormatWidgetTotalBytes(_cachedTodayDownBytes);
+                break;
+
+            case FloatingCapsuleStage.CompactDigital:
+            {
+                string compactUp = FormatUtils.FormatCompactDockSpeed(_cachedUpBps);
+                string compactDown = FormatUtils.FormatCompactDockSpeed(_cachedDownBps);
+                if (_dockSide == FloatingDockSide.Top)
+                {
+                    DockTopUpText.Text = compactUp;
+                    DockTopDownText.Text = compactDown;
+                }
+                else
+                {
+                    DockSideUpText.Text = compactUp;
+                    DockSideDownText.Text = compactDown;
+                }
+                break;
+            }
+
+            case FloatingCapsuleStage.MicroGauge:
+            {
+                double unlit = _isDarkTheme ? 0.18 : 0.22;
+                Border[] upTicks = _dockSide == FloatingDockSide.Top ? _topUpTicks : _sideUpTicks;
+                Border[] downTicks = _dockSide == FloatingDockSide.Top ? _topDownTicks : _sideDownTicks;
+                for (int i = 0; i < 5; i++)
+                {
+                    upTicks[i].Opacity = FormatUtils.ComputeGaugeTickOpacity(_cachedUpBps, i, unlit);
+                    downTicks[i].Opacity = FormatUtils.ComputeGaugeTickOpacity(_cachedDownBps, i, unlit);
+                }
+                break;
+            }
         }
     }
 
@@ -549,7 +1110,7 @@ public partial class FloatingSpeedWindow : Window
             default:
                 CapsuleRoot.HorizontalAlignment = HorizontalAlignment.Center;
                 CapsuleRoot.VerticalAlignment = VerticalAlignment.Center;
-                CapsuleRoot.Margin = new Thickness(12, 10, 12, 10);
+                CapsuleRoot.Margin = new Thickness(0);
                 break;
         }
     }
@@ -580,7 +1141,7 @@ public partial class FloatingSpeedWindow : Window
         };
     }
 
-    private void SetCapsuleStage(FloatingCapsuleStage stage, bool animate = true, bool useSpring = false)
+    private void SetCapsuleStage(FloatingCapsuleStage stage, bool animate = true, bool useSpring = false, bool realignWindow = true)
     {
         if (!_isDraggingActive && (_dockSide == FloatingDockSide.None || _pinExpanded))
         {
@@ -590,10 +1151,18 @@ public partial class FloatingSpeedWindow : Window
         FloatingCapsuleStage previousStage = _currentStage;
         _currentStage = stage;
 
+        if (_hasCachedMetrics && IsVisible && !_isClosed)
+        {
+            ApplyMetricsToActiveStage();
+        }
+
         if (!_isDraggingActive)
         {
             ApplyDockAlignmentLayout();
-            AlignWindowToDockedEdge();
+            if (realignWindow)
+            {
+                AlignWindowToDockedEdge();
+            }
         }
 
         bool isTopDock = !_isDraggingActive && _dockSide == FloatingDockSide.Top;
@@ -725,53 +1294,98 @@ public partial class FloatingSpeedWindow : Window
 
     private void ClearWindowPositionAnimations()
     {
+        _snapAnimationGeneration++;
         double curL = Left;
         double curT = Top;
+        if (double.IsFinite(curL)) Left = curL;
+        if (double.IsFinite(curT)) Top = curT;
         BeginAnimation(LeftProperty, null);
         BeginAnimation(TopProperty, null);
-        Left = curL;
-        Top = curT;
     }
 
     private Rect GetCurrentMonitorBoundsDip()
     {
         try
         {
-            var dpi = VisualTreeHelper.GetDpi(this);
-            double scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-            double scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
+            WIN32_POINT pt;
+            bool hasPt = false;
 
-            int pxCenterX = (int)Math.Round((Left + CanvasWidth / 2.0) * scaleX);
-            int pxCenterY = (int)Math.Round((Top + CanvasHeight / 2.0) * scaleY);
-            var screen = System.Windows.Forms.Screen.FromPoint(new System.Drawing.Point(pxCenterX, pxCenterY));
-            var b = screen.WorkingArea;
+            if (_isDraggingActive && GetCursorPos(out pt))
+            {
+                hasPt = true;
+            }
+            else
+            {
+                IntPtr hwnd = new WindowInteropHelper(this).Handle;
+                if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var wr))
+                {
+                    pt = new WIN32_POINT
+                    {
+                        X = (wr.Left + wr.Right) / 2,
+                        Y = (wr.Top + wr.Bottom) / 2,
+                    };
+                    hasPt = true;
+                }
+                else if (GetCursorPos(out pt))
+                {
+                    hasPt = true;
+                }
+            }
 
-            return new Rect(
-                b.Left / scaleX,
-                b.Top / scaleY,
-                b.Width / scaleX,
-                b.Height / scaleY);
+            if (hasPt)
+            {
+                IntPtr hMon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST);
+                if (hMon != IntPtr.Zero)
+                {
+                    var mi = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
+                    if (GetMonitorInfo(hMon, ref mi))
+                    {
+                        return ConvertPhysicalRectToDip(
+                            mi.rcWork.Left,
+                            mi.rcWork.Top,
+                            mi.rcWork.Right,
+                            mi.rcWork.Bottom);
+                    }
+                }
+            }
         }
         catch
         {
-            return SystemParameters.WorkArea;
+            // Fall back to primary work area below
         }
+
+        return SystemParameters.WorkArea;
     }
 
     private (double TargetLeft, double TargetTop) ComputeDockedWindowPosition(FloatingDockSide side, Rect area)
     {
+        double curLeft = Left;
+        double curTop = Top;
+        if (!double.IsFinite(curLeft) || !double.IsFinite(curTop))
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out var wr))
+            {
+                var dipRect = ConvertPhysicalRectToDip(wr.Left, wr.Top, wr.Right, wr.Bottom);
+                if (!double.IsFinite(curLeft)) curLeft = dipRect.Left;
+                if (!double.IsFinite(curTop)) curTop = dipRect.Top;
+            }
+            if (!double.IsFinite(curLeft)) curLeft = area.Left;
+            if (!double.IsFinite(curTop)) curTop = area.Top;
+        }
+
         return side switch
         {
             FloatingDockSide.Left => (
                 area.Left,
-                Math.Clamp(Top, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8))),
+                Math.Clamp(curTop, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8))),
             FloatingDockSide.Right => (
                 area.Right - CanvasWidth,
-                Math.Clamp(Top, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8))),
+                Math.Clamp(curTop, area.Top - 8, Math.Max(area.Top - 8, area.Bottom - CanvasHeight + 8))),
             FloatingDockSide.Top => (
-                Math.Clamp(Left, area.Left - 8, Math.Max(area.Left - 8, area.Right - CanvasWidth + 8)),
+                Math.Clamp(curLeft, area.Left - 8, Math.Max(area.Left - 8, area.Right - CanvasWidth + 8)),
                 area.Top),
-            _ => (Left, Top),
+            _ => (curLeft, curTop),
         };
     }
 
@@ -790,18 +1404,20 @@ public partial class FloatingSpeedWindow : Window
             return;
         }
 
+        int gen = ++_snapAnimationGeneration;
         var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
         var animX = new DoubleAnimation
         {
             To = targetLeft,
             Duration = MagneticSnapDuration,
             EasingFunction = ease,
-            FillBehavior = FillBehavior.Stop,
+            FillBehavior = FillBehavior.HoldEnd,
         };
         animX.Completed += (_, _) =>
         {
-            BeginAnimation(LeftProperty, null);
+            if (gen != _snapAnimationGeneration || _isDraggingActive || _isClosed) return;
             Left = targetLeft;
+            BeginAnimation(LeftProperty, null);
         };
 
         var animY = new DoubleAnimation
@@ -809,12 +1425,13 @@ public partial class FloatingSpeedWindow : Window
             To = targetTop,
             Duration = MagneticSnapDuration,
             EasingFunction = ease,
-            FillBehavior = FillBehavior.Stop,
+            FillBehavior = FillBehavior.HoldEnd,
         };
         animY.Completed += (_, _) =>
         {
-            BeginAnimation(TopProperty, null);
+            if (gen != _snapAnimationGeneration || _isDraggingActive || _isClosed) return;
             Top = targetTop;
+            BeginAnimation(TopProperty, null);
         };
 
         BeginAnimation(LeftProperty, animX);
@@ -1000,6 +1617,19 @@ public partial class FloatingSpeedWindow : Window
             AnimateDragLift(lifted: false);
             EvaluateSnapAfterDrag();
         }
+        else if (_dockSide != FloatingDockSide.None && !_pinExpanded)
+        {
+            if (_currentStage == FloatingCapsuleStage.MicroGauge && CapsuleRoot.IsMouseOver)
+            {
+                _hoverExpandTimer.Stop();
+                _hoverExpandTimer.Start();
+            }
+            else if (!CapsuleRoot.IsMouseOver && !(CapsuleContextMenu?.IsOpen ?? false))
+            {
+                _collapseTimer.Stop();
+                _collapseTimer.Start();
+            }
+        }
     }
 
     private void EvaluateSnapAfterDrag()
@@ -1035,8 +1665,8 @@ public partial class FloatingSpeedWindow : Window
         _dockSide = newSide;
         ApplyDockAlignmentLayout();
 
-        double savedLeft;
-        double savedTop;
+        int physX;
+        int physY;
 
         if (_dockSide != FloatingDockSide.None)
         {
@@ -1046,24 +1676,33 @@ public partial class FloatingSpeedWindow : Window
             Top = capsuleScreenTop - newOffY;
 
             var (dockedLeft, dockedTop) = ComputeDockedWindowPosition(_dockSide, area);
-            savedLeft = dockedLeft;
-            savedTop = dockedTop;
+            (physX, physY) = CapturePhysicalPositionForSave(dockedLeft, dockedTop);
             AlignWindowToDockedEdge(area, animateSnap: true);
         }
         else
         {
-            var (newOffX, newOffY) = GetCapsuleOffsetInsideWindow(FloatingDockSide.None, capW, capH);
-            Left = capsuleScreenLeft - newOffX;
-            Top = capsuleScreenTop - newOffY;
-            savedLeft = Left;
-            savedTop = Top;
+            double clampedPillLeft = Math.Clamp(
+                capsuleScreenLeft,
+                area.Left + 2.0,
+                Math.Max(area.Left + 2.0, area.Right - ExpandedCapsuleWidth - 2.0));
+            double clampedPillTop = Math.Clamp(
+                capsuleScreenTop,
+                area.Top + 2.0,
+                Math.Max(area.Top + 2.0, area.Bottom - ExpandedCapsuleHeight - 2.0));
+
+            var (newOffX, newOffY) = GetCapsuleOffsetInsideWindow(FloatingDockSide.None, ExpandedCapsuleWidth, ExpandedCapsuleHeight);
+            Left = clampedPillLeft - newOffX;
+            Top = clampedPillTop - newOffY;
+            (physX, physY) = CapturePhysicalPositionForSave(Left, Top);
         }
 
         int savedEdge = (int)_dockSide;
         _store.UpdateSettings(s =>
         {
-            s.FloatingLeft = savedLeft;
-            s.FloatingTop = savedTop;
+            s.HasSavedFloatingPosition = true;
+            s.FloatingPositionIsPhysicalPx = true;
+            s.FloatingLeft = physX;
+            s.FloatingTop = physY;
             s.FloatingDockEdge = savedEdge;
         });
 
@@ -1076,8 +1715,9 @@ public partial class FloatingSpeedWindow : Window
             }
             else if (_triFoldMode)
             {
-                // After magnetic snap finishes while cursor rests on edge, settle smoothly into Stage 2 vertical capsule
+                // Settle smoothly from Stage 3 drag bloom into Stage 2 vertical/top digital capsule while hovered
                 _collapseTimer.Stop();
+                SetCapsuleStage(FloatingCapsuleStage.CompactDigital, animate: true, useSpring: false, realignWindow: false);
             }
         }
     }
@@ -1098,6 +1738,7 @@ public partial class FloatingSpeedWindow : Window
     private void CapsuleContextMenu_Closed(object sender, RoutedEventArgs e)
     {
         FlushOpacitySettingIfDirty();
+        if (!IsVisible || _isClosed) return;
         if (_dockSide != FloatingDockSide.None && !_pinExpanded && !CapsuleRoot.IsMouseOver)
         {
             _collapseTimer.Stop();

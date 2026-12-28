@@ -1,10 +1,11 @@
 <Window x:Class="NetFlowGlass.Views.AllConnectionsWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="clr-namespace:NetFlowGlass.Views"
         Title="查看所有连接"
-        Width="880"
-        Height="560"
-        MinWidth="720"
+        Width="1060"
+        Height="580"
+        MinWidth="920"
         MinHeight="420"
         WindowStartupLocation="CenterOwner"
         WindowStyle="None"
@@ -12,6 +13,7 @@
 
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
+        <views:PortDisplayConverter x:Key="PortDisplayConv" />
     </Window.Resources>
 
     <Border Background="{DynamicResource DialogTintBrush}"
@@ -61,7 +63,7 @@
                 </StackPanel>
                 <TextBox x:Name="FilterBox"
                          Grid.Column="1"
-                         Width="190"
+                         Width="210"
                          Height="28"
                          VerticalContentAlignment="Center"
                          Padding="8,0"
@@ -81,15 +83,15 @@
                     Padding="12,0">
                 <Grid>
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="28" />
-                        <ColumnDefinition Width="210" />
-                        <ColumnDefinition Width="75" />
-                        <ColumnDefinition Width="72" />
-                        <ColumnDefinition Width="135" />
-                        <ColumnDefinition Width="74" />
-                        <ColumnDefinition Width="135" />
-                        <ColumnDefinition Width="74" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="24" />
+                        <ColumnDefinition Width="1.3*" MinWidth="155" />
+                        <ColumnDefinition Width="62" />
+                        <ColumnDefinition Width="58" />
+                        <ColumnDefinition Width="1.05*" MinWidth="110" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="1.05*" MinWidth="110" />
+                        <ColumnDefinition Width="64" />
+                        <ColumnDefinition Width="1.45*" MinWidth="185" />
                     </Grid.ColumnDefinitions>
                     <TextBlock Grid.Column="1" Text="程序名称" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" />
                     <TextBlock Grid.Column="2" Text="进程ID" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" />
@@ -132,11 +134,15 @@
                                         </Border.Style>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="28" />
-                                                <ColumnDefinition Width="210" />
-                                                <ColumnDefinition Width="75" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="24" />
+                                                <ColumnDefinition Width="1.3*" MinWidth="155" />
+                                                <ColumnDefinition Width="62" />
+                                                <ColumnDefinition Width="58" />
+                                                <ColumnDefinition Width="1.05*" MinWidth="110" />
+                                                <ColumnDefinition Width="64" />
+                                                <ColumnDefinition Width="1.05*" MinWidth="110" />
+                                                <ColumnDefinition Width="64" />
+                                                <ColumnDefinition Width="1.45*" MinWidth="185" />
                                             </Grid.ColumnDefinitions>
                                             <TextBlock Grid.Column="0"
                                                        Text="{Binding ExpandChevron}"
@@ -150,8 +156,8 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Image Source="{Binding Icon}" Width="28" Height="28" Margin="0,0,9,0" VerticalAlignment="Center" />
                                                 <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                    <TextBlock Text="{Binding ExeName}" FontSize="13" FontWeight="Medium" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource PrimaryTextBrush}" />
-                                                    <TextBlock Text="{Binding DisplayName}" FontSize="11.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                    <TextBlock Text="{Binding ExeName}" FontSize="13" FontWeight="Medium" TextTrimming="CharacterEllipsis" ToolTip="{Binding ExeName}" Foreground="{DynamicResource PrimaryTextBrush}" />
+                                                    <TextBlock Text="{Binding DisplayName}" FontSize="11.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding DisplayName}" Foreground="{DynamicResource SecondaryTextBrush}" />
                                                 </StackPanel>
                                             </Grid>
                                             <TextBlock Grid.Column="2"
@@ -159,7 +165,12 @@
                                                        VerticalAlignment="Center"
                                                        FontSize="13"
                                                        Foreground="{DynamicResource PrimaryTextBrush}" />
-                                            <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,6,0">
+                                            <StackPanel Grid.Column="3"
+                                                        Grid.ColumnSpan="6"
+                                                        HorizontalAlignment="Right"
+                                                        Orientation="Horizontal"
+                                                        VerticalAlignment="Center"
+                                                        Margin="0,0,6,0">
                                                 <Button Content="限制网速"
                                                         Tag="{Binding}"
                                                         Visibility="{Binding CanThrottle, Converter={StaticResource BoolToVis}}"
@@ -195,38 +206,42 @@
                                                         Padding="12,6">
                                                     <Grid>
                                                         <Grid.ColumnDefinitions>
-                                                            <ColumnDefinition Width="28" />
-                                                            <ColumnDefinition Width="210" />
-                                                            <ColumnDefinition Width="75" />
-                                                            <ColumnDefinition Width="72" />
-                                                            <ColumnDefinition Width="135" />
-                                                            <ColumnDefinition Width="74" />
-                                                            <ColumnDefinition Width="135" />
-                                                            <ColumnDefinition Width="74" />
-                                                            <ColumnDefinition Width="*" />
+                                                            <ColumnDefinition Width="24" />
+                                                            <ColumnDefinition Width="1.3*" MinWidth="155" />
+                                                            <ColumnDefinition Width="62" />
+                                                            <ColumnDefinition Width="58" />
+                                                            <ColumnDefinition Width="1.05*" MinWidth="110" />
+                                                            <ColumnDefinition Width="64" />
+                                                            <ColumnDefinition Width="1.05*" MinWidth="110" />
+                                                            <ColumnDefinition Width="64" />
+                                                            <ColumnDefinition Width="1.45*" MinWidth="185" />
                                                         </Grid.ColumnDefinitions>
                                                         <TextBlock Grid.Column="2" Text="{Binding ProcessId}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
                                                         <TextBlock Grid.Column="3" Text="{Binding ProtocolName}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource AccentBrush}" />
-                                                        <TextBlock Grid.Column="4" Text="{Binding LocalIp}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding LocalIp}" Foreground="{DynamicResource PrimaryTextBrush}" />
+                                                        <TextBlock Grid.Column="4" Text="{Binding LocalIp}" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding LocalIp}" Foreground="{DynamicResource PrimaryTextBrush}" />
                                                         <TextBlock Grid.Column="5" Text="{Binding LocalPort}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                                        <TextBlock Grid.Column="6" Text="{Binding RemoteIp}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding RemoteIp}" Foreground="{DynamicResource PrimaryTextBrush}" />
-                                                        <TextBlock Grid.Column="7" Text="{Binding RemotePort}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                                        <StackPanel Grid.Column="8" Orientation="Horizontal" VerticalAlignment="Center">
-                                                            <TextBlock Text="{Binding StateText}" FontSize="11.5" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                                            <Button Content="断开"
-                                                                    Margin="8,0,0,0"
+                                                        <TextBlock Grid.Column="6" Text="{Binding RemoteIp}" FontSize="12" Margin="0,0,6,0" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" ToolTip="{Binding RemoteIp}" Foreground="{DynamicResource PrimaryTextBrush}" />
+                                                        <TextBlock Grid.Column="7" Text="{Binding RemotePort, Converter={StaticResource PortDisplayConv}}" FontSize="12" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                        <Grid Grid.Column="8" VerticalAlignment="Center">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Grid.Column="0"
+                                                                       Text="{Binding StateText}"
+                                                                       FontSize="11.5"
+                                                                       VerticalAlignment="Center"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       ToolTip="{Binding StateText}"
+                                                                       Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                            <Button Grid.Column="1"
+                                                                    Content="断开"
+                                                                    Margin="6,0,0,0"
                                                                     Tag="{Binding}"
+                                                                    Visibility="{Binding CanCloseTcp, Converter={StaticResource BoolToVis}}"
                                                                     Style="{StaticResource AmberTextLinkButtonStyle}"
-                                                                    Click="CloseTcp_Click">
-                                                                <Button.Visibility>
-                                                                    <Binding Path="CanCloseTcp">
-                                                                        <Binding.Converter>
-                                                                            <BooleanToVisibilityConverter />
-                                                                        </Binding.Converter>
-                                                                    </Binding>
-                                                                </Button.Visibility>
-                                                            </Button>
-                                                        </StackPanel>
+                                                                    Click="CloseTcp_Click" />
+                                                        </Grid>
                                                     </Grid>
                                                 </Border>
                                             </DataTemplate>

@@ -127,7 +127,7 @@
         <Grid x:Name="CapsuleRoot"
               Width="228"
               Height="56"
-              Margin="12,10,12,10"
+              Margin="0"
               HorizontalAlignment="Center"
               VerticalAlignment="Center"
               RenderTransformOrigin="0.5,0.5"

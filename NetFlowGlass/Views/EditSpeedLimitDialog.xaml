@@ -110,7 +110,7 @@
             </Grid>
 
             <!-- Quick Upload Presets -->
-            <WrapPanel Margin="0,0,0,14">
+            <WrapPanel x:Name="QuickUploadPresetsPanel" Margin="0,0,0,14">
                 <TextBlock Text="快捷上传预设："
                            FontSize="12"
                            VerticalAlignment="Center"
@@ -163,7 +163,9 @@
             <CheckBox x:Name="BlockAllCheck"
                       Margin="0,0,0,18"
                       Foreground="{DynamicResource DangerBrush}"
-                      Content="直接禁止该程序一切联网（上传与下载全部阻断）" />
+                      Content="直接禁止该程序一切联网（上传与下载全部阻断）"
+                      Checked="BlockAllCheck_Changed"
+                      Unchecked="BlockAllCheck_Changed" />
 
             <!-- Footer Buttons -->
             <Grid>
@@ -183,11 +185,13 @@
                             Width="76"
                             Height="33"
                             Margin="0,0,10,0"
+                            IsCancel="True"
                             Style="{StaticResource SecondaryGlassButtonStyle}"
                             Click="Cancel_Click" />
                     <Button Content="保存生效"
                             Width="92"
                             Height="33"
+                            IsDefault="True"
                             Style="{StaticResource PrimaryAmberButtonStyle}"
                             Click="Save_Click" />
                 </StackPanel>

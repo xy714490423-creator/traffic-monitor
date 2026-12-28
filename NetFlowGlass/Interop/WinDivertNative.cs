@@ -73,23 +73,52 @@ public struct WinDivertAddress
     [FieldOffset(16)] public WinDivertDataNetwork Network;
     [FieldOffset(16)] public WinDivertDataFlow Flow;
 
-    public byte Layer => (byte)(FlagsBitfield & 0xFFu);
-    public WinDivertEvent Event => (WinDivertEvent)((FlagsBitfield >> 8) & 0xFFu);
-    public bool Sniffed => ((FlagsBitfield >> 16) & 1u) != 0;
-    public bool Outbound => ((FlagsBitfield >> 17) & 1u) != 0;
-    public bool Loopback => ((FlagsBitfield >> 18) & 1u) != 0;
-    public bool Impostor => ((FlagsBitfield >> 19) & 1u) != 0;
-    public bool IPv6 => ((FlagsBitfield >> 20) & 1u) != 0;
+    public readonly byte Layer => (byte)(FlagsBitfield & 0xFFu);
+    public readonly WinDivertEvent Event => (WinDivertEvent)((FlagsBitfield >> 8) & 0xFFu);
+    public readonly bool Sniffed => ((FlagsBitfield >> 16) & 1u) != 0;
+    public readonly bool Outbound => ((FlagsBitfield >> 17) & 1u) != 0;
+    public readonly bool Loopback => ((FlagsBitfield >> 18) & 1u) != 0;
+    public readonly bool Impostor => ((FlagsBitfield >> 19) & 1u) != 0;
+    public readonly bool IPv6 => ((FlagsBitfield >> 20) & 1u) != 0;
+
+    public bool IPChecksum
+    {
+        readonly get => ((FlagsBitfield >> 21) & 1u) != 0;
+        set => FlagsBitfield = value ? (FlagsBitfield | (1u << 21)) : (FlagsBitfield & ~(1u << 21));
+    }
+
+    public bool TCPChecksum
+    {
+        readonly get => ((FlagsBitfield >> 22) & 1u) != 0;
+        set => FlagsBitfield = value ? (FlagsBitfield | (1u << 22)) : (FlagsBitfield & ~(1u << 22));
+    }
+
+    public bool UDPChecksum
+    {
+        readonly get => ((FlagsBitfield >> 23) & 1u) != 0;
+        set => FlagsBitfield = value ? (FlagsBitfield | (1u << 23)) : (FlagsBitfield & ~(1u << 23));
+    }
 }
 
 public static class WinDivertNative
 {
+    /// <summary>
+    /// WinDivert 2.2 WINDIVERT_MTU_MAX = (40 + 0xFFFF) = 65575 bytes (IPv6 header + max 64KB payload / LSOv2).
+    /// </summary>
+    public const int WindivertMtuMax = 65575;
+
     public const ulong WINDIVERT_FLAG_SNIFF = 0x0001;
     public const ulong WINDIVERT_FLAG_DROP = 0x0002;
     public const ulong WINDIVERT_FLAG_RECV_ONLY = 0x0004;
     public const ulong WINDIVERT_FLAG_SEND_ONLY = 0x0008;
     public const ulong WINDIVERT_FLAG_NO_INSTALL = 0x0010;
     public const ulong WINDIVERT_FLAG_FRAGMENTS = 0x0020;
+
+    public const ulong WINDIVERT_HELPER_NO_IP_CHECKSUM = 1;
+    public const ulong WINDIVERT_HELPER_NO_ICMP_CHECKSUM = 2;
+    public const ulong WINDIVERT_HELPER_NO_ICMPV6_CHECKSUM = 4;
+    public const ulong WINDIVERT_HELPER_NO_TCP_CHECKSUM = 8;
+    public const ulong WINDIVERT_HELPER_NO_UDP_CHECKSUM = 16;
 
     public static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
 
@@ -135,4 +164,20 @@ public static class WinDivertNative
         IntPtr handle,
         WinDivertParam param,
         ulong value);
+
+    [DllImport("WinDivert.dll", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern unsafe bool WinDivertHelperCalcChecksums(
+        byte* pPacket,
+        uint packetLen,
+        ref WinDivertAddress pAddr,
+        ulong flags);
+
+    [DllImport("WinDivert.dll", CallingConvention = CallingConvention.Cdecl, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern unsafe bool WinDivertHelperCalcChecksums(
+        byte* pPacket,
+        uint packetLen,
+        WinDivertAddress* pAddr,
+        ulong flags);
 }

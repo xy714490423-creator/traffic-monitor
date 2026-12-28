@@ -10,6 +10,9 @@ namespace NetFlowGlass.Views;
 
 public partial class EditSpeedLimitDialog : Window
 {
+    public const long MaxSpeedLimitBytesPerSec = 10L * 1024 * 1024 * 1024;
+    public const long MinPositiveSpeedLimitBytesPerSec = 1024L;
+
     private readonly string _exeName;
     private readonly string _displayName;
     private readonly string _exePath;
@@ -62,14 +65,41 @@ public partial class EditSpeedLimitDialog : Window
             ClearLimitBtn.Visibility = Visibility.Collapsed;
         }
 
+        UpdateSpeedInputsEnabledState();
+
         SourceInitialized += (_, _) => DwmBackdropHelper.ApplyFrostedGlass(this, ThemeManager.CurrentIsDark);
         Loaded += (_, _) =>
         {
+            if (BlockAllCheck.IsChecked == true)
+                return;
             if (focusDownload)
                 DownloadInput.Focus();
             else
                 UploadInput.Focus();
         };
+    }
+
+    private void BlockAllCheck_Changed(object sender, RoutedEventArgs e)
+    {
+        UpdateSpeedInputsEnabledState();
+    }
+
+    private void UpdateSpeedInputsEnabledState()
+    {
+        bool enabled = BlockAllCheck.IsChecked != true;
+        double opacity = enabled ? 1.0 : 0.45;
+
+        UploadInput.IsEnabled = enabled;
+        UploadUnitBox.IsEnabled = enabled;
+        DownloadInput.IsEnabled = enabled;
+        DownloadUnitBox.IsEnabled = enabled;
+        QuickUploadPresetsPanel.IsEnabled = enabled;
+
+        UploadInput.Opacity = opacity;
+        UploadUnitBox.Opacity = opacity;
+        DownloadInput.Opacity = opacity;
+        DownloadUnitBox.Opacity = opacity;
+        QuickUploadPresetsPanel.Opacity = opacity;
     }
 
     private static void PopulateSpeedBox(long bytesPerSec, TextBox box, ComboBox unitBox)
@@ -83,20 +113,20 @@ public partial class EditSpeedLimitDialog : Window
 
         if (bytesPerSec >= 1024 * 1024 && bytesPerSec % (1024 * 1024) == 0)
         {
-            box.Text = (bytesPerSec / (1024.0 * 1024.0)).ToString("0.##", CultureInfo.InvariantCulture);
+            box.Text = (bytesPerSec / (1024.0 * 1024.0)).ToString("0.###", CultureInfo.InvariantCulture);
             unitBox.SelectedIndex = 1;
         }
         else
         {
-            box.Text = (bytesPerSec / 1024.0).ToString("0.#", CultureInfo.InvariantCulture);
+            box.Text = (bytesPerSec / 1024.0).ToString("0.###", CultureInfo.InvariantCulture);
             unitBox.SelectedIndex = 0;
         }
     }
 
-    private static bool TryParseBytesPerSec(string raw, int unitIdx, out long bytesPerSec)
+    public static bool TryParseBytesPerSec(string? text, int unitIndex, out long bytesPerSec)
     {
         bytesPerSec = 0;
-        string trimmed = (raw ?? "").Trim();
+        string trimmed = (text ?? "").Trim();
         if (string.IsNullOrEmpty(trimmed) || trimmed == "无限制")
             return true;
 
@@ -106,19 +136,37 @@ public partial class EditSpeedLimitDialog : Window
             return false;
         }
 
-        if (val <= 0)
+        if (!double.IsFinite(val) || val < 0 || trimmed.StartsWith('-'))
+        {
+            return false;
+        }
+
+        if (val == 0)
         {
             bytesPerSec = 0;
             return true;
         }
 
-        double mult = unitIdx == 1 ? (1024.0 * 1024.0) : 1024.0;
-        bytesPerSec = (long)Math.Round(val * mult);
+        double mult = unitIndex == 1 ? (1024.0 * 1024.0) : 1024.0;
+        double rawBytes = val * mult;
+        if (!double.IsFinite(rawBytes) || rawBytes > MaxSpeedLimitBytesPerSec)
+        {
+            return false;
+        }
+
+        double rounded = Math.Round(rawBytes);
+        if (rounded < MinPositiveSpeedLimitBytesPerSec || rounded > MaxSpeedLimitBytesPerSec)
+        {
+            return false;
+        }
+
+        bytesPerSec = (long)rounded;
         return true;
     }
 
     private void QuickUploadPreset_Click(object sender, RoutedEventArgs e)
     {
+        if (BlockAllCheck.IsChecked == true) return;
         if (sender is Button btn && btn.Tag is string tagStr)
         {
             UploadUnitBox.SelectedIndex = 0;
@@ -135,18 +183,30 @@ public partial class EditSpeedLimitDialog : Window
 
     private void Save_Click(object sender, RoutedEventArgs e)
     {
-        if (!TryParseBytesPerSec(UploadInput.Text, UploadUnitBox.SelectedIndex, out long upBps))
+        if (string.IsNullOrWhiteSpace(_exeName) || FormatUtils.IsNonThrottlableKernelProcess(_exeName))
         {
-            GlassMessageDialog.ShowInfo(this, "输入格式错误", "请输入有效的上传限速数值（例如 150）。");
-            return;
-        }
-        if (!TryParseBytesPerSec(DownloadInput.Text, DownloadUnitBox.SelectedIndex, out long downBps))
-        {
-            GlassMessageDialog.ShowInfo(this, "输入格式错误", "请输入有效的下载限速数值（例如 500）。");
+            GlassMessageDialog.ShowInfo(this, "不可限速", "该系统内核进程或无效程序不支持设置限速规则。");
             return;
         }
 
         bool blocked = BlockAllCheck.IsChecked == true;
+        long upBps = 0;
+        long downBps = 0;
+
+        if (!blocked)
+        {
+            if (!TryParseBytesPerSec(UploadInput.Text, UploadUnitBox.SelectedIndex, out upBps))
+            {
+                GlassMessageDialog.ShowInfo(this, "输入格式错误", "请输入有效的上传限速数值（最小 1 KB/s，最大 10 GB/s，填 0 或留空为无限制）。");
+                return;
+            }
+            if (!TryParseBytesPerSec(DownloadInput.Text, DownloadUnitBox.SelectedIndex, out downBps))
+            {
+                GlassMessageDialog.ShowInfo(this, "输入格式错误", "请输入有效的下载限速数值（最小 1 KB/s，最大 10 GB/s，填 0 或留空为无限制）。");
+                return;
+            }
+        }
+
         bool byName = MatchByNameCheck.IsChecked == true || string.IsNullOrWhiteSpace(_exePath);
 
         if (upBps <= 0 && downBps <= 0 && !blocked)

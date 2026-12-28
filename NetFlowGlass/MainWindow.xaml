@@ -4,7 +4,7 @@
         Title="流量监控"
         Width="940"
         Height="610"
-        MinWidth="820"
+        MinWidth="880"
         MinHeight="480"
         WindowStartupLocation="CenterScreen"
         WindowStyle="None"
@@ -12,6 +12,48 @@
 
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVis" />
+
+        <!-- Virtualized ListBox with zero Aero2 chrome/padding drift -->
+        <Style x:Key="VirtualListBoxStyle" TargetType="ListBox">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Visible" />
+            <Setter Property="ScrollViewer.CanContentScroll" Value="True" />
+            <Setter Property="VirtualizingStackPanel.IsVirtualizing" Value="True" />
+            <Setter Property="VirtualizingStackPanel.VirtualizationMode" Value="Recycling" />
+            <Setter Property="VirtualizingPanel.ScrollUnit" Value="Pixel" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBox">
+                        <ScrollViewer Focusable="False" Padding="0">
+                            <ItemsPresenter SnapsToDevicePixels="{TemplateBinding SnapsToDevicePixels}" />
+                        </ScrollViewer>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Clean transparent ListBoxItem with zero default selection highlight -->
+        <Style x:Key="VirtualListBoxItemStyle" TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="Margin" Value="0" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <ContentPresenter />
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
 
     <Border x:Name="RootGlassBorder"
@@ -34,16 +76,25 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="18,0,0,0">
-                    <Image Source="/Assets/app.png" Width="22" Height="22" Margin="0,0,9,0" />
-                    <TextBlock Text="流量监控"
+                <Grid VerticalAlignment="Center" Margin="18,0,8,0">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Image Grid.Column="0" Source="/Assets/app.png" Width="22" Height="22" Margin="0,0,9,0" VerticalAlignment="Center" />
+                    <TextBlock Grid.Column="1"
+                               Text="流量监控"
                                FontSize="15"
                                FontWeight="SemiBold"
                                VerticalAlignment="Center"
                                Foreground="{DynamicResource PrimaryTextBrush}" />
 
-                    <!-- Engine Status Pill -->
+                    <!-- Engine Status Pill (Shrink-wraps when wide; trims smoothly when narrow) -->
                     <Border x:Name="EngineBadge"
+                            Grid.Column="2"
+                            HorizontalAlignment="Left"
                             Margin="12,0,0,0"
                             CornerRadius="10"
                             Padding="9,2"
@@ -51,21 +102,29 @@
                             Background="{DynamicResource SurfaceCardBrush}"
                             BorderBrush="{DynamicResource GlassBorderBrush}"
                             BorderThickness="1">
-                        <StackPanel Orientation="Horizontal">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
                             <Ellipse x:Name="EngineDot"
+                                     Grid.Column="0"
                                      Width="7"
                                      Height="7"
                                      Fill="{DynamicResource SuccessBrush}"
                                      VerticalAlignment="Center"
                                      Margin="0,0,6,0" />
                             <TextBlock x:Name="EngineShortText"
+                                       Grid.Column="1"
                                        Text="监控就绪"
                                        FontSize="11.5"
                                        VerticalAlignment="Center"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                        Foreground="{DynamicResource SecondaryTextBrush}" />
-                        </StackPanel>
+                        </Grid>
                     </Border>
-                </StackPanel>
+                </Grid>
 
                 <!-- Top-right Chrome Action Buttons -->
                 <StackPanel Grid.Column="1"
@@ -104,7 +163,7 @@
 
                     <Button x:Name="UpdateCheckBtn"
                             Focusable="False"
-                            Content="v1.0.7 更新"
+                            Content="v1.1.0 更新"
                             Height="28"
                             Padding="9,0"
                             Margin="0,0,6,0"
@@ -238,7 +297,7 @@
             </Border>
 
             <!-- =============================================================== -->
-            <!-- Row 2A: REAL-TIME TRAFFIC VIEW (Screenshot 1)                   -->
+            <!-- Row 2A: REAL-TIME TRAFFIC VIEW                                  -->
             <!-- =============================================================== -->
             <Grid x:Name="RealtimePanel" Grid.Row="2">
                 <Grid.RowDefinitions>
@@ -266,21 +325,21 @@
                                Foreground="{DynamicResource UpSpeedBrush}" />
                 </StackPanel>
 
-                <!-- Realtime Table Header -->
+                <!-- Realtime Table Header (Left=1+10=11, Right=1+8+10=19 for exact 0px alignment with body border + 8px scrollbar) -->
                 <Border Grid.Row="1"
                         Margin="22,0"
                         Background="{DynamicResource TableHeaderBrush}"
                         CornerRadius="6,6,0,0"
-                        Padding="10,0">
+                        Padding="11,0,19,0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="30" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="125" />
-                            <ColumnDefinition Width="120" />
-                            <ColumnDefinition Width="120" />
-                            <ColumnDefinition Width="85" />
-                            <ColumnDefinition Width="125" />
+                            <ColumnDefinition Width="108" />
+                            <ColumnDefinition Width="106" />
+                            <ColumnDefinition Width="106" />
+                            <ColumnDefinition Width="76" />
+                            <ColumnDefinition Width="118" />
                         </Grid.ColumnDefinitions>
                         <Button Grid.Column="1" x:Name="RtSortNameBtn" Content="程序名称  ⇅" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="RtSortName_Click" />
                         <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
@@ -296,16 +355,24 @@
                     </Grid>
                 </Border>
 
-                <!-- Realtime Process Rows -->
+                <!-- Realtime Process Rows (Virtualized Recycling ListBox + Exact Bottom Rounded Clip) -->
                 <Border Grid.Row="2"
                         Margin="22,0"
                         Background="{DynamicResource SurfaceCardBrush}"
                         BorderBrush="{DynamicResource GlassBorderBrush}"
                         BorderThickness="1,0,1,1"
                         CornerRadius="0,0,8,8">
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <ItemsControl x:Name="RealtimeItemsControl">
-                            <ItemsControl.ItemTemplate>
+                    <Grid x:Name="RealtimeListClipHost" SizeChanged="ListClipHost_SizeChanged">
+                        <ListBox x:Name="RealtimeItemsControl"
+                                 Style="{StaticResource VirtualListBoxStyle}"
+                                 ItemContainerStyle="{StaticResource VirtualListBoxItemStyle}"
+                                 VirtualizingStackPanel.IsVirtualizing="True"
+                                 VirtualizingStackPanel.VirtualizationMode="Recycling"
+                                 VirtualizingPanel.ScrollUnit="Pixel"
+                                 ScrollViewer.CanContentScroll="True"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 ScrollViewer.VerticalScrollBarVisibility="Visible">
+                            <ListBox.ItemTemplate>
                                 <DataTemplate>
                                     <StackPanel>
                                         <Border Padding="10,9"
@@ -325,11 +392,11 @@
                                                 <Grid.ColumnDefinitions>
                                                     <ColumnDefinition Width="30" />
                                                     <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="125" />
-                                                    <ColumnDefinition Width="120" />
-                                                    <ColumnDefinition Width="120" />
-                                                    <ColumnDefinition Width="85" />
-                                                    <ColumnDefinition Width="125" />
+                                                    <ColumnDefinition Width="108" />
+                                                    <ColumnDefinition Width="106" />
+                                                    <ColumnDefinition Width="106" />
+                                                    <ColumnDefinition Width="76" />
+                                                    <ColumnDefinition Width="118" />
                                                 </Grid.ColumnDefinitions>
 
                                                 <!-- Expand Chevron -->
@@ -348,24 +415,36 @@
                                                     </Grid.ColumnDefinitions>
                                                     <Image Source="{Binding Icon}" Width="30" Height="30" Margin="0,0,11,0" VerticalAlignment="Center" />
                                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                        <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Text="{Binding ExeName}"
+                                                        <Grid HorizontalAlignment="Left">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" MinWidth="64" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Grid.Column="0"
+                                                                       Text="{Binding ExeName}"
+                                                                       ToolTip="{Binding ExeName}"
                                                                        FontSize="13.5"
                                                                        FontWeight="Medium"
                                                                        TextTrimming="CharacterEllipsis"
+                                                                       VerticalAlignment="Center"
                                                                        Foreground="{DynamicResource PrimaryTextBrush}" />
-                                                            <Border Visibility="{Binding HasLimitBadge, Converter={StaticResource BoolToVis}}"
+                                                            <Border Grid.Column="1"
+                                                                    Visibility="{Binding HasLimitBadge, Converter={StaticResource BoolToVis}}"
                                                                     Background="{DynamicResource AccentSoftBgBrush}"
                                                                     CornerRadius="4"
                                                                     Padding="5,1"
                                                                     Margin="7,0,0,0"
                                                                     VerticalAlignment="Center">
                                                                 <TextBlock Text="{Binding LimitBadgeText}"
+                                                                           MaxWidth="114"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           ToolTip="{Binding LimitBadgeText}"
                                                                            FontSize="10.5"
                                                                            Foreground="{DynamicResource AccentBrush}" />
                                                             </Border>
-                                                        </StackPanel>
+                                                        </Grid>
                                                         <TextBlock Text="{Binding DisplayName}"
+                                                                   ToolTip="{Binding DisplayName}"
                                                                    FontSize="11.5"
                                                                    Margin="0,1.5,0,0"
                                                                    TextTrimming="CharacterEllipsis"
@@ -434,6 +513,7 @@
                                                 Padding="42,8,16,10">
                                             <StackPanel>
                                                 <TextBlock Text="{Binding ExePath}"
+                                                           ToolTip="{Binding ExePath}"
                                                            FontSize="11.5"
                                                            Margin="0,0,0,6"
                                                            TextTrimming="CharacterEllipsis"
@@ -449,11 +529,11 @@
                                                                     <ColumnDefinition Width="210" />
                                                                     <ColumnDefinition Width="*" />
                                                                 </Grid.ColumnDefinitions>
-                                                                <TextBlock Grid.Column="0" Text="{Binding ProcessId, StringFormat=PID: {0}}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}" />
+                                                                <TextBlock Grid.Column="0" Text="{Binding PidDisplayText}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}" />
                                                                 <TextBlock Grid.Column="1" Text="{Binding ProtocolName}" FontSize="11.5" Foreground="{DynamicResource AccentBrush}" />
-                                                                <TextBlock Grid.Column="2" Text="{Binding LocalEndpoint}" FontSize="11.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                                                <TextBlock Grid.Column="3" Text="{Binding RemoteEndpoint}" FontSize="11.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                                                <TextBlock Grid.Column="4" Text="{Binding StateText}" FontSize="11.5" Foreground="{DynamicResource MutedTextBrush}" />
+                                                                <TextBlock Grid.Column="2" Margin="0,0,8,0" Text="{Binding LocalEndpoint}" ToolTip="{Binding LocalEndpoint}" FontSize="11.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                                <TextBlock Grid.Column="3" Margin="0,0,8,0" Text="{Binding RemoteEndpoint}" ToolTip="{Binding RemoteEndpoint}" FontSize="11.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                                                <TextBlock Grid.Column="4" Text="{Binding StateText}" ToolTip="{Binding StateText}" FontSize="11.5" TextTrimming="CharacterEllipsis" Foreground="{DynamicResource MutedTextBrush}" />
                                                             </Grid>
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
@@ -462,9 +542,9 @@
                                         </Border>
                                     </StackPanel>
                                 </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                    </Grid>
                 </Border>
 
                 <!-- Realtime Footer Bar -->
@@ -475,7 +555,10 @@
                     </Grid.ColumnDefinitions>
                     <TextBlock x:Name="EngineStatusFooterText"
                                VerticalAlignment="Center"
+                               Margin="0,0,12,0"
                                FontSize="12"
+                               TextTrimming="CharacterEllipsis"
+                               ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
                                Foreground="{DynamicResource MutedTextBrush}" />
                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                         <Button Content="查看所有连接"
@@ -491,7 +574,7 @@
             </Grid>
 
             <!-- =============================================================== -->
-            <!-- Row 2B: HISTORICAL TRAFFIC VIEW (Screenshot 2 + Dual Calendar)  -->
+            <!-- Row 2B: HISTORICAL TRAFFIC VIEW (+ Dual Calendar)               -->
             <!-- =============================================================== -->
             <Grid x:Name="HistoryPanel" Grid.Row="2" Visibility="Collapsed">
                 <Grid.RowDefinitions>
@@ -533,7 +616,7 @@
                                 Style="{StaticResource SecondaryGlassButtonStyle}"
                                 Click="DateRangePickerBtn_Click" />
 
-                        <!-- Dual-Month Calendar Popup (1:1 Match to Screenshot 2) -->
+                        <!-- Dual-Month Calendar Popup -->
                         <Popup x:Name="CalendarPopup"
                                PlacementTarget="{Binding ElementName=DateRangePickerBtn}"
                                Placement="Bottom"
@@ -639,20 +722,20 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- History Table Header -->
+                <!-- History Table Header (Left=1+14=15, Right=1+8+14=23 for exact 0px alignment with body border + 8px scrollbar) -->
                 <Border Grid.Row="1"
                         Margin="22,0"
                         Background="{DynamicResource TableHeaderBrush}"
                         CornerRadius="6,6,0,0"
-                        Padding="14,0">
+                        Padding="15,0,23,0">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="125" />
-                            <ColumnDefinition Width="120" />
-                            <ColumnDefinition Width="120" />
-                            <ColumnDefinition Width="120" />
-                            <ColumnDefinition Width="125" />
+                            <ColumnDefinition Width="108" />
+                            <ColumnDefinition Width="110" />
+                            <ColumnDefinition Width="110" />
+                            <ColumnDefinition Width="112" />
+                            <ColumnDefinition Width="108" />
                         </Grid.ColumnDefinitions>
                         <Button Grid.Column="0" x:Name="HistSortNameBtn" Content="程序名称  ⇅" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="HistSortName_Click" />
                         <Button Grid.Column="1" x:Name="HistCategoryFilterBtn" Content="程序类别  ▽" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="HistCategoryFilter_Click" />
@@ -663,103 +746,121 @@
                     </Grid>
                 </Border>
 
-                <!-- History Rows -->
+                <!-- History Rows (Virtualized Recycling ListBox + Exact Bottom Rounded Clip) -->
                 <Border Grid.Row="2"
                         Margin="22,0"
                         Background="{DynamicResource SurfaceCardBrush}"
                         BorderBrush="{DynamicResource GlassBorderBrush}"
                         BorderThickness="1,0,1,1"
                         CornerRadius="0,0,8,8">
-                    <Grid>
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <ItemsControl x:Name="HistoryItemsControl">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <Border Padding="14,9"
-                                                BorderBrush="{DynamicResource DividerBrush}"
-                                                BorderThickness="0,0,0,1">
-                                            <Border.Style>
-                                                <Style TargetType="Border">
-                                                    <Setter Property="Background" Value="Transparent" />
-                                                    <Style.Triggers>
-                                                        <Trigger Property="IsMouseOver" Value="True">
-                                                            <Setter Property="Background" Value="{DynamicResource RowHoverBrush}" />
-                                                        </Trigger>
-                                                    </Style.Triggers>
-                                                </Style>
-                                            </Border.Style>
-                                            <Grid>
+                    <Grid x:Name="HistoryListClipHost" SizeChanged="ListClipHost_SizeChanged">
+                        <ListBox x:Name="HistoryItemsControl"
+                                 Style="{StaticResource VirtualListBoxStyle}"
+                                 ItemContainerStyle="{StaticResource VirtualListBoxItemStyle}"
+                                 VirtualizingStackPanel.IsVirtualizing="True"
+                                 VirtualizingStackPanel.VirtualizationMode="Recycling"
+                                 VirtualizingPanel.ScrollUnit="Pixel"
+                                 ScrollViewer.CanContentScroll="True"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                                 ScrollViewer.VerticalScrollBarVisibility="Visible">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Padding="14,9"
+                                            BorderBrush="{DynamicResource DividerBrush}"
+                                            BorderThickness="0,0,0,1">
+                                        <Border.Style>
+                                            <Style TargetType="Border">
+                                                <Setter Property="Background" Value="Transparent" />
+                                                <Style.Triggers>
+                                                    <Trigger Property="IsMouseOver" Value="True">
+                                                        <Setter Property="Background" Value="{DynamicResource RowHoverBrush}" />
+                                                    </Trigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </Border.Style>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="108" />
+                                                <ColumnDefinition Width="110" />
+                                                <ColumnDefinition Width="110" />
+                                                <ColumnDefinition Width="112" />
+                                                <ColumnDefinition Width="108" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <Grid Grid.Column="0" Margin="0,0,12,0">
                                                 <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
                                                     <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="125" />
-                                                    <ColumnDefinition Width="120" />
-                                                    <ColumnDefinition Width="120" />
-                                                    <ColumnDefinition Width="120" />
-                                                    <ColumnDefinition Width="125" />
                                                 </Grid.ColumnDefinitions>
-
-                                                <Grid Grid.Column="0" Margin="0,0,12,0">
-                                                    <Grid.ColumnDefinitions>
-                                                        <ColumnDefinition Width="Auto" />
-                                                        <ColumnDefinition Width="*" />
-                                                    </Grid.ColumnDefinitions>
-                                                    <Image Source="{Binding Icon}" Width="30" Height="30" Margin="0,0,11,0" VerticalAlignment="Center" />
-                                                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                        <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Text="{Binding ExeName}"
-                                                                       FontSize="13.5"
-                                                                       FontWeight="Medium"
-                                                                       TextTrimming="CharacterEllipsis"
-                                                                       Foreground="{DynamicResource PrimaryTextBrush}" />
-                                                            <Border Visibility="{Binding HasLimitBadge, Converter={StaticResource BoolToVis}}"
-                                                                    Background="{DynamicResource AccentSoftBgBrush}"
-                                                                    CornerRadius="4"
-                                                                    Padding="5,1"
-                                                                    Margin="7,0,0,0"
-                                                                    VerticalAlignment="Center">
-                                                                <TextBlock Text="{Binding LimitBadgeText}"
-                                                                           FontSize="10.5"
-                                                                           Foreground="{DynamicResource AccentBrush}" />
-                                                            </Border>
-                                                        </StackPanel>
-                                                        <TextBlock Text="{Binding DisplayName}"
-                                                                   FontSize="11.5"
-                                                                   Margin="0,1.5,0,0"
+                                                <Image Source="{Binding Icon}" Width="30" Height="30" Margin="0,0,11,0" VerticalAlignment="Center" />
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <Grid HorizontalAlignment="Left">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*" MinWidth="64" />
+                                                            <ColumnDefinition Width="Auto" />
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0"
+                                                                   Text="{Binding ExeName}"
+                                                                   ToolTip="{Binding ExeName}"
+                                                                   FontSize="13.5"
+                                                                   FontWeight="Medium"
                                                                    TextTrimming="CharacterEllipsis"
-                                                                   Foreground="{DynamicResource SecondaryTextBrush}" />
-                                                    </StackPanel>
-                                                </Grid>
-
-                                                <TextBlock Grid.Column="1" Text="{Binding CategoryText}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
-                                                <TextBlock Grid.Column="2" Text="{Binding DownloadText}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource PrimaryTextBrush}" />
-                                                <TextBlock Grid.Column="3" Text="{Binding UploadText}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource PrimaryTextBrush}" />
-                                                <TextBlock Grid.Column="4" Text="{Binding TotalText}" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" Foreground="{DynamicResource PrimaryTextBrush}" />
-
-                                                <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
-                                                    <Button Content="限制网速"
-                                                            Tag="{Binding}"
-                                                            Margin="0,0,8,0"
-                                                            Visibility="{Binding CanThrottle, Converter={StaticResource BoolToVis}}"
-                                                            Style="{StaticResource AmberTextLinkButtonStyle}"
-                                                            Click="HistLimitSpeed_Click" />
-                                                    <TextBlock Text="不可限速"
-                                                               FontSize="12.5"
-                                                               Margin="4,0,12,0"
-                                                               VerticalAlignment="Center"
-                                                               Visibility="{Binding ShowCannotThrottleLabel, Converter={StaticResource BoolToVis}}"
-                                                               Foreground="{DynamicResource MutedTextBrush}" />
-                                                    <Button Content="···"
-                                                            Tag="{Binding}"
-                                                            FontWeight="Bold"
-                                                            Style="{StaticResource AmberTextLinkButtonStyle}"
-                                                            Click="HistMoreActions_Click" />
+                                                                   VerticalAlignment="Center"
+                                                                   Foreground="{DynamicResource PrimaryTextBrush}" />
+                                                        <Border Grid.Column="1"
+                                                                Visibility="{Binding HasLimitBadge, Converter={StaticResource BoolToVis}}"
+                                                                Background="{DynamicResource AccentSoftBgBrush}"
+                                                                CornerRadius="4"
+                                                                Padding="5,1"
+                                                                Margin="7,0,0,0"
+                                                                VerticalAlignment="Center">
+                                                            <TextBlock Text="{Binding LimitBadgeText}"
+                                                                       MaxWidth="114"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       ToolTip="{Binding LimitBadgeText}"
+                                                                       FontSize="10.5"
+                                                                       Foreground="{DynamicResource AccentBrush}" />
+                                                        </Border>
+                                                    </Grid>
+                                                    <TextBlock Text="{Binding DisplayName}"
+                                                               ToolTip="{Binding DisplayName}"
+                                                               FontSize="11.5"
+                                                               Margin="0,1.5,0,0"
+                                                               TextTrimming="CharacterEllipsis"
+                                                               Foreground="{DynamicResource SecondaryTextBrush}" />
                                                 </StackPanel>
                                             </Grid>
-                                        </Border>
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </ScrollViewer>
+
+                                            <TextBlock Grid.Column="1" Text="{Binding CategoryText}" FontSize="12.5" VerticalAlignment="Center" Foreground="{DynamicResource SecondaryTextBrush}" />
+                                            <TextBlock Grid.Column="2" Text="{Binding DownloadText}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource PrimaryTextBrush}" />
+                                            <TextBlock Grid.Column="3" Text="{Binding UploadText}" FontSize="13" VerticalAlignment="Center" Foreground="{DynamicResource PrimaryTextBrush}" />
+                                            <TextBlock Grid.Column="4" Text="{Binding TotalText}" FontSize="13" FontWeight="Medium" VerticalAlignment="Center" Foreground="{DynamicResource PrimaryTextBrush}" />
+
+                                            <StackPanel Grid.Column="5" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Button Content="限制网速"
+                                                        Tag="{Binding}"
+                                                        Margin="0,0,8,0"
+                                                        Visibility="{Binding CanThrottle, Converter={StaticResource BoolToVis}}"
+                                                        Style="{StaticResource AmberTextLinkButtonStyle}"
+                                                        Click="HistLimitSpeed_Click" />
+                                                <TextBlock Text="不可限速"
+                                                           FontSize="12.5"
+                                                           Margin="4,0,12,0"
+                                                           VerticalAlignment="Center"
+                                                           Visibility="{Binding ShowCannotThrottleLabel, Converter={StaticResource BoolToVis}}"
+                                                           Foreground="{DynamicResource MutedTextBrush}" />
+                                                <Button Content="···"
+                                                        Tag="{Binding}"
+                                                        FontWeight="Bold"
+                                                        Style="{StaticResource AmberTextLinkButtonStyle}"
+                                                        Click="HistMoreActions_Click" />
+                                            </StackPanel>
+                                        </Grid>
+                                    </Border>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
 
                         <TextBlock x:Name="HistoryEmptyText"
                                    Text="所选时间范围内暂无记录的流量数据"

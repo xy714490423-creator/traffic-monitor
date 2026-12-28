@@ -6,87 +6,95 @@ namespace NetFlowGlass.Themes;
 
 public static class ThemeManager
 {
+    // Single source of truth guarantees 100% key parity across Dark and Light dictionaries
+    private static readonly (string Key, string DarkHex, string LightHex)[] Palette =
+    {
+        ("WindowTintBrush", "#B8131720", "#C2F4F7FC"),
+        ("DialogTintBrush", "#E0171C27", "#ECF7FAFF"),
+        ("TitleBarBrush", "#00000000", "#00000000"),
+        ("SurfaceCardBrush", "#581F2635", "#88FFFFFF"),
+        ("TableHeaderBrush", "#8C252D3D", "#B0E4ECF7"),
+        ("RowHoverBrush", "#4837445C", "#66D4E2F4"),
+        ("RowAltBrush", "#201A2130", "#38FFFFFF"),
+        ("SubRowBgBrush", "#780E121A", "#88EBF1FA"),
+        ("FooterBarBrush", "#5510141D", "#68E6EEF8"),
+        ("InputBgBrush", "#78181E2B", "#C8FFFFFF"),
+        ("PopupBgBrush", "#F41B212F", "#FCFFFFFF"),
+        ("GlassBorderBrush", "#2EFFFFFF", "#4494A3B8"),
+        ("DividerBrush", "#1FFFFFFF", "#2464748B"),
+        ("ScrollThumbBrush", "#4A94A3B8", "#4864748B"),
+        ("ScrollThumbHoverBrush", "#88CBD5E1", "#80475569"),
+
+        ("PrimaryTextBrush", "#F1F5F9", "#0F172A"),
+        ("SecondaryTextBrush", "#94A3B8", "#475569"),
+        ("MutedTextBrush", "#64748B", "#64748B"),
+
+        ("AccentBrush", "#F59E0B", "#D97706"),
+        ("AccentHoverBrush", "#FBBF24", "#B45309"),
+        ("AccentSoftBgBrush", "#2EF59E0B", "#22D97706"),
+        ("DownSpeedBrush", "#10D08E", "#059669"),
+        ("UpSpeedBrush", "#F59E0B", "#D97706"),
+        ("DangerBrush", "#F87171", "#DC2626"),
+        ("SuccessBrush", "#10D08E", "#059669"),
+
+        ("WidgetTintBrush", "#D818202E", "#E2F4F8FE"),
+        ("WidgetSpeedBrush", "#3CD6C6", "#0D9488"),
+        ("WidgetTotalBrush", "#FB7185", "#E11D48"),
+        ("WidgetIconBrush", "#E2E8F0", "#334155"),
+    };
+
+    private static ResourceDictionary? _darkDictionary;
+    private static ResourceDictionary? _lightDictionary;
+    private static ResourceDictionary? _activeThemeDict;
+    private static bool _initialized;
+
     public static bool CurrentIsDark { get; private set; } = true;
 
     public static void ApplyTheme(bool isDark)
     {
-        CurrentIsDark = isDark;
-        var res = Application.Current.Resources;
-
-        if (isDark)
+        var app = Application.Current;
+        if (app == null)
         {
-            // Night Mode — Deep Frosted Obsidian Acrylic (Seamless Top-to-Bottom)
-            SetBrush(res, "WindowTintBrush", "#B8131720");
-            SetBrush(res, "DialogTintBrush", "#E0171C27");
-            SetBrush(res, "TitleBarBrush", "#00000000");
-            SetBrush(res, "SurfaceCardBrush", "#581F2635");
-            SetBrush(res, "TableHeaderBrush", "#8C252D3D");
-            SetBrush(res, "RowHoverBrush", "#4837445C");
-            SetBrush(res, "RowAltBrush", "#201A2130");
-            SetBrush(res, "SubRowBgBrush", "#780E121A");
-            SetBrush(res, "FooterBarBrush", "#5510141D");
-            SetBrush(res, "InputBgBrush", "#78181E2B");
-            SetBrush(res, "PopupBgBrush", "#F41B212F");
-            SetBrush(res, "GlassBorderBrush", "#2EFFFFFF");
-            SetBrush(res, "DividerBrush", "#1FFFFFFF");
-            SetBrush(res, "ScrollThumbBrush", "#4A94A3B8");
-            SetBrush(res, "ScrollThumbHoverBrush", "#88CBD5E1");
+            CurrentIsDark = isDark;
+            return;
+        }
 
-            SetBrush(res, "PrimaryTextBrush", "#F1F5F9");
-            SetBrush(res, "SecondaryTextBrush", "#94A3B8");
-            SetBrush(res, "MutedTextBrush", "#64748B");
+        var merged = app.Resources.MergedDictionaries;
+        if (_initialized && CurrentIsDark == isDark &&
+            _activeThemeDict != null && merged.Contains(_activeThemeDict))
+        {
+            return;
+        }
 
-            SetBrush(res, "AccentBrush", "#F59E0B");
-            SetBrush(res, "AccentHoverBrush", "#FBBF24");
-            SetBrush(res, "AccentSoftBgBrush", "#2EF59E0B");
-            SetBrush(res, "DownSpeedBrush", "#10D08E");
-            SetBrush(res, "UpSpeedBrush", "#F59E0B");
-            SetBrush(res, "DangerBrush", "#F87171");
-            SetBrush(res, "SuccessBrush", "#10D08E");
+        CurrentIsDark = isDark;
+        var targetDict = isDark ? GetDarkDictionary() : GetLightDictionary();
 
-            SetBrush(res, "WidgetTintBrush", "#D818202E");
-            SetBrush(res, "WidgetSpeedBrush", "#3CD6C6");
-            SetBrush(res, "WidgetTotalBrush", "#FB7185");
-            SetBrush(res, "WidgetIconBrush", "#E2E8F0");
+        if (_activeThemeDict != null)
+        {
+            int idx = merged.IndexOf(_activeThemeDict);
+            if (idx >= 0)
+            {
+                merged[idx] = targetDict;
+            }
+            else
+            {
+                merged.Insert(0, targetDict);
+            }
+        }
+        else if (merged.Count > 0 && merged[0].Contains("WindowTintBrush"))
+        {
+            // Atomically replace the bootstrap theme dictionary from App.xaml
+            merged[0] = targetDict;
         }
         else
         {
-            // Day Mode — Ice Crystal Frosted Acrylic (Seamless Top-to-Bottom, No Top Grey Strip!)
-            SetBrush(res, "WindowTintBrush", "#C2F4F7FC");
-            SetBrush(res, "DialogTintBrush", "#ECF7FAFF");
-            SetBrush(res, "TitleBarBrush", "#00000000");
-            SetBrush(res, "SurfaceCardBrush", "#88FFFFFF");
-            SetBrush(res, "TableHeaderBrush", "#B0E4ECF7");
-            SetBrush(res, "RowHoverBrush", "#66D4E2F4");
-            SetBrush(res, "RowAltBrush", "#38FFFFFF");
-            SetBrush(res, "SubRowBgBrush", "#88EBF1FA");
-            SetBrush(res, "FooterBarBrush", "#68E6EEF8");
-            SetBrush(res, "InputBgBrush", "#C8FFFFFF");
-            SetBrush(res, "PopupBgBrush", "#FCFFFFFF");
-            SetBrush(res, "GlassBorderBrush", "#4494A3B8");
-            SetBrush(res, "DividerBrush", "#2464748B");
-            SetBrush(res, "ScrollThumbBrush", "#4864748B");
-            SetBrush(res, "ScrollThumbHoverBrush", "#80475569");
-
-            SetBrush(res, "PrimaryTextBrush", "#0F172A");
-            SetBrush(res, "SecondaryTextBrush", "#475569");
-            SetBrush(res, "MutedTextBrush", "#64748B");
-
-            SetBrush(res, "AccentBrush", "#D97706");
-            SetBrush(res, "AccentHoverBrush", "#B45309");
-            SetBrush(res, "AccentSoftBgBrush", "#22D97706");
-            SetBrush(res, "DownSpeedBrush", "#059669");
-            SetBrush(res, "UpSpeedBrush", "#D97706");
-            SetBrush(res, "DangerBrush", "#DC2626");
-            SetBrush(res, "SuccessBrush", "#059669");
-
-            SetBrush(res, "WidgetTintBrush", "#E2F4F8FE");
-            SetBrush(res, "WidgetSpeedBrush", "#0D9488");
-            SetBrush(res, "WidgetTotalBrush", "#E11D48");
-            SetBrush(res, "WidgetIconBrush", "#334155");
+            merged.Insert(0, targetDict);
         }
 
-        foreach (Window win in Application.Current.Windows)
+        _activeThemeDict = targetDict;
+        _initialized = true;
+
+        foreach (Window win in app.Windows)
         {
             if (Equals(win.Tag, "SkipGlass")) continue;
             if (win is Views.FloatingSpeedWindow floatWin)
@@ -98,11 +106,22 @@ public static class ThemeManager
         }
     }
 
-    private static void SetBrush(ResourceDictionary dict, string key, string hex)
+    private static ResourceDictionary GetDarkDictionary()
+        => _darkDictionary ??= BuildThemeDictionary(isDark: true);
+
+    private static ResourceDictionary GetLightDictionary()
+        => _lightDictionary ??= BuildThemeDictionary(isDark: false);
+
+    private static ResourceDictionary BuildThemeDictionary(bool isDark)
     {
-        var color = (Color)ColorConverter.ConvertFromString(hex);
-        var brush = new SolidColorBrush(color);
-        brush.Freeze();
-        dict[key] = brush;
+        var dict = new ResourceDictionary();
+        foreach (var (key, darkHex, lightHex) in Palette)
+        {
+            var color = (Color)ColorConverter.ConvertFromString(isDark ? darkHex : lightHex);
+            var brush = new SolidColorBrush(color);
+            brush.Freeze();
+            dict[key] = brush;
+        }
+        return dict;
     }
 }

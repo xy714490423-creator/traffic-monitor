@@ -24,23 +24,141 @@ public abstract class ObservableObject : INotifyPropertyChanged
     }
 }
 
-public sealed class ConnectionDetailItem
+public sealed class ConnectionDetailItem : ObservableObject
 {
-    public int ProcessId { get; init; }
-    public string ProtocolName { get; init; } = "";
-    public string LocalEndpoint { get; init; } = "";
-    public string RemoteEndpoint { get; init; } = "";
-    public string LocalIp { get; init; } = "";
-    public ushort LocalPort { get; init; }
-    public string RemoteIp { get; init; } = "";
-    public ushort RemotePort { get; init; }
-    public string StateText { get; init; } = "";
-    public bool CanCloseTcp { get; init; }
-    public ActiveConnectionInfo? RawConnection { get; init; }
+    private int _processId;
+    private string _protocolName = "";
+    private string _localEndpoint = "";
+    private string _remoteEndpoint = "";
+    private string _localIp = "";
+    private ushort _localPort;
+    private string _remoteIp = "";
+    private ushort _remotePort;
+    private string _stateText = "";
+    private bool _canCloseTcp;
+    private ActiveConnectionInfo? _rawConnection;
+    private bool _isSummary;
+    private int _summaryRemainingCount;
+
+    public int ProcessId
+    {
+        get => _processId;
+        set
+        {
+            if (SetField(ref _processId, value))
+                OnPropertyChanged(nameof(PidDisplayText));
+        }
+    }
+
+    public string ProtocolName { get => _protocolName; set => SetField(ref _protocolName, value); }
+    public string LocalEndpoint { get => _localEndpoint; set => SetField(ref _localEndpoint, value); }
+    public string RemoteEndpoint { get => _remoteEndpoint; set => SetField(ref _remoteEndpoint, value); }
+    public string LocalIp { get => _localIp; set => SetField(ref _localIp, value); }
+    public ushort LocalPort { get => _localPort; set => SetField(ref _localPort, value); }
+    public string RemoteIp { get => _remoteIp; set => SetField(ref _remoteIp, value); }
+    public ushort RemotePort { get => _remotePort; set => SetField(ref _remotePort, value); }
+    public string StateText { get => _stateText; set => SetField(ref _stateText, value); }
+    public bool CanCloseTcp { get => _canCloseTcp; set => SetField(ref _canCloseTcp, value); }
+    public ActiveConnectionInfo? RawConnection { get => _rawConnection; set => SetField(ref _rawConnection, value); }
+
+    public bool IsSummary
+    {
+        get => _isSummary;
+        set
+        {
+            if (SetField(ref _isSummary, value))
+                OnPropertyChanged(nameof(PidDisplayText));
+        }
+    }
+
+    public string PidDisplayText => _isSummary ? "" : $"PID: {_processId}";
+
+    public bool MatchesConnection(ActiveConnectionInfo c)
+    {
+        if (_isSummary || _rawConnection == null) return false;
+        return _rawConnection.ProcessId == c.ProcessId &&
+               _rawConnection.Protocol == c.Protocol &&
+               _rawConnection.IsIPv6 == c.IsIPv6 &&
+               _rawConnection.LocalPort == c.LocalPort &&
+               _rawConnection.RemotePort == c.RemotePort &&
+               _rawConnection.State == c.State &&
+               _rawConnection.LocalAddress.Equals(c.LocalAddress) &&
+               _rawConnection.RemoteAddress.Equals(c.RemoteAddress);
+    }
+
+    public bool MatchesSummary(int remainingCount)
+        => _isSummary && _summaryRemainingCount == remainingCount;
+
+    public void UpdateFromConnection(ActiveConnectionInfo c)
+    {
+        if (MatchesConnection(c)) return;
+
+        string localIp = c.LocalAddress.ToString();
+        string remoteIp = c.RemotePort == 0 ? "*" : c.RemoteAddress.ToString();
+
+        _summaryRemainingCount = 0;
+        IsSummary = false;
+        ProcessId = c.ProcessId;
+        ProtocolName = c.ProtocolName;
+        LocalIp = localIp;
+        LocalPort = c.LocalPort;
+        RemoteIp = remoteIp;
+        RemotePort = c.RemotePort;
+        LocalEndpoint = $"{localIp}:{c.LocalPort}";
+        RemoteEndpoint = c.RemotePort == 0 ? "*:*" : $"{remoteIp}:{c.RemotePort}";
+        StateText = c.StateText;
+        CanCloseTcp = c.Protocol == 6 && !c.IsIPv6 && c.State == TcpState.Established;
+        RawConnection = c;
+    }
+
+    public void UpdateAsSummary(int remainingCount)
+    {
+        if (MatchesSummary(remainingCount)) return;
+
+        _summaryRemainingCount = remainingCount;
+        IsSummary = true;
+        ProcessId = 0;
+        ProtocolName = "···";
+        LocalIp = "";
+        LocalPort = 0;
+        RemoteIp = "";
+        RemotePort = 0;
+        LocalEndpoint = $"+{remainingCount} 条更多";
+        RemoteEndpoint = "";
+        StateText = "可在「查看所有连接」查看全部";
+        CanCloseTcp = false;
+        RawConnection = null;
+    }
+}
+
+internal static class RuleBadgeFormatter
+{
+    public static (bool IsBlocked, string BadgeText, bool HasBadge) Format(SpeedLimitRule? rule)
+    {
+        if (rule == null)
+            return (false, "", false);
+
+        if (rule.IsBlocked)
+            return (true, "已禁网", true);
+
+        long downLim = rule.DownloadLimitBytesPerSec;
+        long upLim = rule.UploadLimitBytesPerSec;
+
+        if (downLim > 0 && upLim > 0)
+            return (false, $"限下 {FormatUtils.FormatLimit(downLim)} · 限上 {FormatUtils.FormatLimit(upLim)}", true);
+        if (downLim > 0)
+            return (false, $"限下 {FormatUtils.FormatLimit(downLim)}", true);
+        if (upLim > 0)
+            return (false, $"限上 {FormatUtils.FormatLimit(upLim)}", true);
+
+        return (false, "", false);
+    }
 }
 
 public sealed class RealtimeRowViewModel : ObservableObject
 {
+    private const int MaxInlineConnectionsDisplay = 12;
+
     private string _exeName = "";
     private string _displayName = "";
     private string _exePath = "";
@@ -53,6 +171,12 @@ public sealed class RealtimeRowViewModel : ObservableObject
     private bool _hasLimitBadge;
     private bool _isBlocked;
     private bool _isExpanded;
+
+    // Cached rule fields to avoid formatting / allocating on unchanged 1s ticks
+    private bool _lastRulePresent;
+    private bool _lastRuleBlocked;
+    private long _lastRuleDownLimit;
+    private long _lastRuleUpLimit;
 
     public string AppKey { get; }
 
@@ -150,6 +274,32 @@ public sealed class RealtimeRowViewModel : ObservableObject
 
     public ObservableCollection<ConnectionDetailItem> InlineConnections { get; } = new();
 
+    public void ApplyRuleBadge(SpeedLimitRule? rule)
+    {
+        bool present = rule != null;
+        bool blocked = rule?.IsBlocked ?? false;
+        long downLim = rule?.DownloadLimitBytesPerSec ?? 0;
+        long upLim = rule?.UploadLimitBytesPerSec ?? 0;
+
+        if (present == _lastRulePresent &&
+            blocked == _lastRuleBlocked &&
+            downLim == _lastRuleDownLimit &&
+            upLim == _lastRuleUpLimit)
+        {
+            return;
+        }
+
+        _lastRulePresent = present;
+        _lastRuleBlocked = blocked;
+        _lastRuleDownLimit = downLim;
+        _lastRuleUpLimit = upLim;
+
+        var (isBlocked, badgeText, hasBadge) = RuleBadgeFormatter.Format(rule);
+        IsBlocked = isBlocked;
+        LimitBadgeText = badgeText;
+        HasLimitBadge = hasBadge;
+    }
+
     public void UpdateFromSnapshot(RealtimeAppSnapshot snap)
     {
         ExeName = snap.Metadata.ExeName;
@@ -161,31 +311,7 @@ public sealed class RealtimeRowViewModel : ObservableObject
         UploadSpeed = snap.UploadSpeedBytesPerSec;
         ConnectionCount = snap.ConnectionCount;
 
-        if (snap.ActiveRule != null)
-        {
-            IsBlocked = snap.ActiveRule.IsBlocked;
-            if (snap.ActiveRule.IsBlocked)
-            {
-                LimitBadgeText = "已禁网";
-                HasLimitBadge = true;
-            }
-            else
-            {
-                var parts = new List<string>(2);
-                if (snap.ActiveRule.DownloadLimitBytesPerSec > 0)
-                    parts.Add($"限下 {FormatUtils.FormatLimit(snap.ActiveRule.DownloadLimitBytesPerSec)}");
-                if (snap.ActiveRule.UploadLimitBytesPerSec > 0)
-                    parts.Add($"限上 {FormatUtils.FormatLimit(snap.ActiveRule.UploadLimitBytesPerSec)}");
-                LimitBadgeText = string.Join(" · ", parts);
-                HasLimitBadge = parts.Count > 0;
-            }
-        }
-        else
-        {
-            IsBlocked = false;
-            LimitBadgeText = "";
-            HasLimitBadge = false;
-        }
+        ApplyRuleBadge(snap.ActiveRule);
 
         if (IsExpanded)
         {
@@ -195,23 +321,65 @@ public sealed class RealtimeRowViewModel : ObservableObject
 
     public void RefreshInlineConnections(IReadOnlyList<ActiveConnectionInfo> conns)
     {
-        InlineConnections.Clear();
-        foreach (var c in conns.Take(12))
+        int totalCount = conns.Count;
+        int shownCount = Math.Min(totalCount, MaxInlineConnectionsDisplay);
+        int remainingCount = totalCount - shownCount;
+        int targetCount = shownCount + (remainingCount > 0 ? 1 : 0);
+
+        // Fast path: skip all mutations when displayed connection sequence is identical
+        if (InlineConnections.Count == targetCount)
         {
-            InlineConnections.Add(new ConnectionDetailItem
+            bool identical = true;
+            for (int i = 0; i < shownCount; i++)
             {
-                ProcessId = c.ProcessId,
-                ProtocolName = c.ProtocolName,
-                LocalIp = c.LocalAddress.ToString(),
-                LocalPort = c.LocalPort,
-                RemoteIp = c.RemotePort == 0 ? "*" : c.RemoteAddress.ToString(),
-                RemotePort = c.RemotePort,
-                LocalEndpoint = $"{c.LocalAddress}:{c.LocalPort}",
-                RemoteEndpoint = c.RemotePort == 0 ? "*:*" : $"{c.RemoteAddress}:{c.RemotePort}",
-                StateText = c.StateText,
-                CanCloseTcp = c.Protocol == 6 && !c.IsIPv6 && c.State == TcpState.Established,
-                RawConnection = c,
-            });
+                if (!InlineConnections[i].MatchesConnection(conns[i]))
+                {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical && remainingCount > 0)
+            {
+                identical = InlineConnections[shownCount].MatchesSummary(remainingCount);
+            }
+            if (identical)
+            {
+                return;
+            }
+        }
+
+        // Reuse existing ConnectionDetailItem containers in-place; only grow/shrink tail delta
+        for (int i = 0; i < shownCount; i++)
+        {
+            if (i < InlineConnections.Count)
+            {
+                InlineConnections[i].UpdateFromConnection(conns[i]);
+            }
+            else
+            {
+                var item = new ConnectionDetailItem();
+                item.UpdateFromConnection(conns[i]);
+                InlineConnections.Add(item);
+            }
+        }
+
+        if (remainingCount > 0)
+        {
+            if (shownCount < InlineConnections.Count)
+            {
+                InlineConnections[shownCount].UpdateAsSummary(remainingCount);
+            }
+            else
+            {
+                var summary = new ConnectionDetailItem();
+                summary.UpdateAsSummary(remainingCount);
+                InlineConnections.Add(summary);
+            }
+        }
+
+        while (InlineConnections.Count > targetCount)
+        {
+            InlineConnections.RemoveAt(InlineConnections.Count - 1);
         }
     }
 }
@@ -256,29 +424,10 @@ public sealed class HistoryRowViewModel : ObservableObject
 
     public void ApplyRuleBadge(SpeedLimitRule? rule)
     {
-        if (rule == null)
-        {
-            IsBlocked = false;
-            LimitBadgeText = "";
-            HasLimitBadge = false;
-            return;
-        }
-
-        IsBlocked = rule.IsBlocked;
-        if (rule.IsBlocked)
-        {
-            LimitBadgeText = "已禁网";
-            HasLimitBadge = true;
-            return;
-        }
-
-        var parts = new List<string>(2);
-        if (rule.DownloadLimitBytesPerSec > 0)
-            parts.Add($"限下 {FormatUtils.FormatLimit(rule.DownloadLimitBytesPerSec)}");
-        if (rule.UploadLimitBytesPerSec > 0)
-            parts.Add($"限上 {FormatUtils.FormatLimit(rule.UploadLimitBytesPerSec)}");
-        LimitBadgeText = string.Join(" · ", parts);
-        HasLimitBadge = parts.Count > 0;
+        var (isBlocked, badgeText, hasBadge) = RuleBadgeFormatter.Format(rule);
+        IsBlocked = isBlocked;
+        LimitBadgeText = badgeText;
+        HasLimitBadge = hasBadge;
     }
 }
 

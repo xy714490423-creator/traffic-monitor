@@ -1,10 +1,13 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
+using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
 using NetFlowGlass.Interop;
 using NetFlowGlass.Models;
 using NetFlowGlass.Services;
@@ -16,6 +19,8 @@ namespace NetFlowGlass;
 
 public partial class MainWindow : Window
 {
+    private static readonly SolidColorBrush CalendarEndpointForeground = CreateFrozenBrush(Color.FromRgb(17, 24, 39));
+
     private readonly ConfigAndHistoryStore _store;
     private readonly ProcessMetadataCache _metaCache;
     private readonly TrafficEngine _engine;
@@ -24,18 +29,36 @@ public partial class MainWindow : Window
     private readonly Dictionary<string, RealtimeRowViewModel> _realtimeMap = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyList<RealtimeAppSnapshot> _latestSnapshots = Array.Empty<RealtimeAppSnapshot>();
 
+    // Engine tick coalescing & idle-skip state
+    private sealed record CoalescedTick(RealtimeTickEventArgs Args, long GuaranteedRulesSeq);
+    private CoalescedTick? _pendingTick;
+    private int _tickDispatchQueued;
+    private CoalescedTick? _lastAppliedTick;
+    private bool _realtimeUiDirtyWhileHidden;
+    private string _lastTrayTooltip = "";
+    private string _lastEngineDotBrushKey = "";
+    private long _rulesChangedSeq;
+    private long _lastTickReceivedRulesSeq;
+    private long _latestSnapshotsRulesSeq;
+
     // Realtime filter & sort state
     private bool _isHistoryTab;
     private AppCategory? _rtCategoryFilter;
     private string _rtSortColumn = "Up";
     private bool _rtSortDesc = true;
 
-    // History filter, sort & dual-calendar state
+    // History filter, sort, debounce & dual-calendar state
+    private List<HistoryRowViewModel> _historyRows = new();
     private AppCategory? _histCategoryFilter;
     private string _histSortColumn = "Up";
     private bool _histSortDesc = true;
     private DateOnly? _histStartDate;
     private DateOnly? _histEndDate;
+    private bool _histUserPickedCustomRange;
+    private readonly DispatcherTimer _searchDebounceTimer;
+    private long _historyQueryVersion;
+    private CancellationTokenSource? _historyLoadCts;
+    private bool _isClearingHistory;
 
     // Temporary calendar popup selection state
     private DateOnly _calRightMonth;
@@ -43,14 +66,32 @@ public partial class MainWindow : Window
     private DateOnly? _tempEndDate;
     private bool _awaitingSecondClick;
 
+    // Async AutoStart cache & serialization (zero synchronous schtasks.exe on UI thread)
+    private bool _cachedAutoStartEnabled;
+    private bool _isTogglingAutoStart;
+    private bool _initialAutoStartResolved;
+    private Task<bool>? _initialAutoStartTask;
+    private int _autoStartMutationVersion;
+
     // Tray & child windows
     private System.Windows.Forms.NotifyIcon? _trayIcon;
+    private System.Windows.Forms.ContextMenuStrip? _trayMenu;
+    private System.Drawing.Icon? _customTrayIcon;
     private FloatingSpeedWindow? _floatingWindow;
     private AllConnectionsWindow? _connectionsWindow;
     private SpeedLimitListWindow? _speedLimitWindow;
     private UpdateDialog? _updateDialog;
+    private bool _isMandatoryModalOpen;
+    private UpdateCheckResult? _deferredMandatoryUpdate;
+    private bool _restoreConnectionsOnShow;
+    private bool _restoreSpeedLimitOnShow;
+    private bool _restoreUpdateDialogOnShow;
+    private WindowState _lastWindowState = WindowState.Normal;
+    private bool _isRestoringFromTray;
     private UpdateCheckResult? _cachedUpdateResult;
-    private bool _allowRealExit;
+    private volatile bool _allowRealExit;
+    private volatile bool _isExiting;
+    private int _cleanedUp;
 
     public MainWindow(
         ConfigAndHistoryStore store,
@@ -69,23 +110,51 @@ public partial class MainWindow : Window
         _histEndDate = today;
         _calRightMonth = new DateOnly(today.Year, today.Month, 1);
 
+        _searchDebounceTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
+        _searchDebounceTimer.Tick += (_, _) =>
+        {
+            _searchDebounceTimer.Stop();
+            if (_isExiting) return;
+            if (_isHistoryTab)
+                _ = RefreshHistoryViewAsync();
+            else
+                ApplyRealtimeSnapshotsToCollection();
+        };
+
         RealtimeItemsControl.ItemsSource = _realtimeRows;
 
         SourceInitialized += (_, _) => DwmBackdropHelper.ApplyFrostedGlass(this, ThemeManager.CurrentIsDark);
         Closing += MainWindow_Closing;
+        StateChanged += (_, _) =>
+        {
+            var prevState = _lastWindowState;
+            _lastWindowState = WindowState;
+
+            if (WindowState != WindowState.Minimized && IsVisible)
+            {
+                FlushPendingTickUiIfNeeded();
+                if (!_isRestoringFromTray && prevState == WindowState.Minimized && _isHistoryTab)
+                {
+                    _ = RefreshHistoryViewAsync();
+                }
+            }
+        };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (IsVisible && WindowState != WindowState.Minimized)
+            {
+                FlushPendingTickUiIfNeeded();
+            }
+        };
 
         InitializeSystemTray();
         UpdateCheckBtn.Content = $"{UpdateService.CurrentDisplayVersion} 更新";
         SyncTopBarButtons();
         UpdateDateRangeButtonLabel();
 
-        _store.RulesChanged += () => Dispatcher.InvokeAsync(() =>
-        {
-            UpdateRulesButtonCount();
-            if (_isHistoryTab) RefreshHistoryView();
-        });
-        _store.SettingsChanged += () => Dispatcher.InvokeAsync(SyncTopBarButtons);
-        _engine.TickUpdated += args => Dispatcher.InvokeAsync(() => OnEngineTick(args));
+        _store.RulesChanged += OnStoreRulesChanged;
+        _store.SettingsChanged += OnStoreSettingsChanged;
+        _engine.TickUpdated += OnEngineTickReceived;
 
         UpdateRulesButtonCount();
 
@@ -99,7 +168,124 @@ public partial class MainWindow : Window
             Hide();
         }
 
+        _initialAutoStartTask = InitializeAutoStartAsync();
         _ = CheckUpdateSilentlyOnStartupAsync();
+    }
+
+    private static SolidColorBrush CreateFrozenBrush(Color color)
+    {
+        var brush = new SolidColorBrush(color);
+        brush.Freeze();
+        return brush;
+    }
+
+    private static Geometry CreateBottomRoundedClip(double width, double height, double radius = 7.0)
+    {
+        double r = Math.Min(radius, Math.Min(width / 2.0, height / 2.0));
+        var geom = new StreamGeometry();
+        using (var ctx = geom.Open())
+        {
+            ctx.BeginFigure(new Point(0, 0), isFilled: true, isClosed: true);
+            ctx.LineTo(new Point(width, 0), isStroked: false, isSmoothJoin: false);
+            ctx.LineTo(new Point(width, height - r), isStroked: false, isSmoothJoin: false);
+            ctx.ArcTo(new Point(width - r, height), new Size(r, r), 0, false, SweepDirection.Clockwise, false, false);
+            ctx.LineTo(new Point(r, height), isStroked: false, isSmoothJoin: false);
+            ctx.ArcTo(new Point(0, height - r), new Size(r, r), 0, false, SweepDirection.Clockwise, false, false);
+        }
+        geom.Freeze();
+        return geom;
+    }
+
+    private void ListClipHost_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && e.NewSize.Width > 0 && e.NewSize.Height > 0)
+        {
+            fe.Clip = CreateBottomRoundedClip(e.NewSize.Width, e.NewSize.Height, radius: 7.0);
+        }
+    }
+
+    // =========================================================================
+    // Store Event Handlers
+    // =========================================================================
+    private void OnStoreRulesChanged()
+    {
+        if (_isExiting) return;
+        Interlocked.Increment(ref _rulesChangedSeq);
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (_isExiting) return;
+            UpdateRulesButtonCount();
+
+            // Refresh Realtime row limit badges immediately without waiting for the next 1s engine tick
+            foreach (var vm in _realtimeRows)
+            {
+                vm.ApplyRuleBadge(_store.FindMatchingRule(vm.ExeName, vm.ExePath));
+            }
+
+            // Update History row limit badges in-place so History scroll position is preserved
+            if (_isHistoryTab)
+            {
+                foreach (var vm in _historyRows)
+                {
+                    vm.ApplyRuleBadge(_store.FindMatchingRule(vm.ExeName, vm.ExePath));
+                }
+            }
+        });
+    }
+
+    private void OnStoreSettingsChanged()
+    {
+        if (_isExiting) return;
+        Dispatcher.InvokeAsync(() =>
+        {
+            if (!_isExiting) SyncTopBarButtons();
+        });
+    }
+
+    // =========================================================================
+    // Startup Async AutoStart & Mandatory/Optional OTA Update Orchestration
+    // =========================================================================
+    private async Task<bool> InitializeAutoStartAsync()
+    {
+        int startVer = Volatile.Read(ref _autoStartMutationVersion);
+        try
+        {
+            bool enabled = await Task.Run(() =>
+            {
+                StartupTaskHelper.UpgradeLegacyScheduledTaskIfNeeded();
+                return StartupTaskHelper.IsAutoStartEnabled();
+            }).ConfigureAwait(false);
+
+            if (_isExiting || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                return enabled;
+
+            await Dispatcher.InvokeAsync(() =>
+            {
+                if (_isExiting) return;
+                _initialAutoStartResolved = true;
+                if (!_isTogglingAutoStart && Volatile.Read(ref _autoStartMutationVersion) == startVer)
+                {
+                    _cachedAutoStartEnabled = enabled;
+                    SyncTopBarButtons();
+                }
+            });
+            return enabled;
+        }
+        catch
+        {
+            if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            {
+                try
+                {
+                    await Dispatcher.InvokeAsync(() =>
+                    {
+                        if (!_isExiting) _initialAutoStartResolved = true;
+                    });
+                }
+                catch { }
+            }
+            return _cachedAutoStartEnabled;
+        }
     }
 
     private async Task CheckUpdateSilentlyOnStartupAsync()
@@ -107,18 +293,28 @@ public partial class MainWindow : Window
         try
         {
             await Task.Delay(3000);
-            if (_allowRealExit) return;
+            if (_isExiting || _allowRealExit) return;
+
             var res = await UpdateService.CheckForUpdateAsync();
+            if (_isExiting || _allowRealExit) return;
             if (!res.Success || !res.HasUpdate || res.Manifest == null) return;
 
             _cachedUpdateResult = res;
             await Dispatcher.InvokeAsync(() =>
             {
+                if (_isExiting || _allowRealExit) return;
+
                 string disp = string.IsNullOrWhiteSpace(res.Manifest.DisplayVersion)
                     ? $"v{res.Manifest.Version}"
                     : res.Manifest.DisplayVersion;
                 UpdateCheckBtn.Content = $"⬆ 新版 {disp}";
-                if (IsVisible && _updateDialog == null)
+
+                if (res.IsMandatoryUpdate)
+                {
+                    // Mandatory force-update: surface even if started --minimized in tray
+                    OpenMandatoryUpdateDialog(res);
+                }
+                else if (IsVisible && WindowState != WindowState.Minimized && _updateDialog == null)
                 {
                     OpenUpdateDialog(res);
                 }
@@ -129,28 +325,189 @@ public partial class MainWindow : Window
 
     private void UpdateCheckBtn_Click(object sender, RoutedEventArgs e) => OpenUpdateDialog(_cachedUpdateResult);
 
-    private void OpenUpdateDialog(UpdateCheckResult? preloaded = null)
+    private void OnMandatoryUpdateDiscoveredFromModelessDialog(UpdateCheckResult res)
     {
-        if (_updateDialog != null && _updateDialog.IsLoaded)
+        if (_isExiting) return;
+        _cachedUpdateResult = res;
+
+        Dispatcher.InvokeAsync(() =>
         {
-            _updateDialog.Activate();
+            if (_isExiting) return;
+            if (res.Manifest != null)
+            {
+                string disp = string.IsNullOrWhiteSpace(res.Manifest.DisplayVersion)
+                    ? $"v{res.Manifest.Version}"
+                    : res.Manifest.DisplayVersion;
+                UpdateCheckBtn.Content = $"⬆ 新版 {disp}";
+            }
+            OpenMandatoryUpdateDialog(res);
+        });
+    }
+
+    private void OnModelessUpdateDownloadEndedWithoutExit()
+    {
+        if (_isExiting) return;
+
+        if (!Dispatcher.CheckAccess())
+        {
+            if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            {
+                _ = Dispatcher.InvokeAsync(OnModelessUpdateDownloadEndedWithoutExit);
+            }
             return;
         }
 
-        _updateDialog = new UpdateDialog(ExitApplicationCompletely, preloaded)
+        if (_isMandatoryModalOpen || _deferredMandatoryUpdate == null) return;
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+
+        var pending = _deferredMandatoryUpdate;
+        _deferredMandatoryUpdate = null;
+        _ = Dispatcher.InvokeAsync(() => OpenMandatoryUpdateDialog(pending));
+    }
+
+    private void OpenMandatoryUpdateDialog(UpdateCheckResult res)
+    {
+        if (_isExiting) return;
+
+        _cachedUpdateResult = res;
+
+        if (_isMandatoryModalOpen)
+        {
+            if (_updateDialog != null)
+                RestoreAndActivateChildWindow(_updateDialog);
+            return;
+        }
+
+        if (_updateDialog != null)
+        {
+            if (_updateDialog.IsDownloading)
+            {
+                _deferredMandatoryUpdate = res;
+                return;
+            }
+
+            _deferredMandatoryUpdate = null;
+            try
+            {
+                _updateDialog.AllowCloseForReplacement();
+                _updateDialog.Close();
+            }
+            catch { }
+
+            if (_updateDialog != null)
+            {
+                _deferredMandatoryUpdate = res;
+                return;
+            }
+        }
+
+        _deferredMandatoryUpdate = null;
+        _restoreUpdateDialogOnShow = false;
+        _isMandatoryModalOpen = true;
+        try
+        {
+            BringToFrontFromTray();
+            if (_isExiting) return;
+
+            var mandatoryDlg = new UpdateDialog(ExitApplicationCompletely, res, isMandatory: true)
+            {
+                Owner = IsVisible ? this : null
+            };
+            _updateDialog = mandatoryDlg;
+            mandatoryDlg.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_updateDialog, mandatoryDlg))
+                {
+                    _updateDialog = null;
+                    _restoreUpdateDialogOnShow = false;
+                }
+            };
+
+            mandatoryDlg.ShowDialog();
+        }
+        finally
+        {
+            _isMandatoryModalOpen = false;
+        }
+
+        // If closed without launching the updater (which sets _isExiting via ExitApplicationCompletely), enforce exit
+        if (!_isExiting)
+        {
+            ExitApplicationCompletely();
+        }
+    }
+
+    private void OpenUpdateDialog(UpdateCheckResult? preloaded = null)
+    {
+        if (_isExiting) return;
+
+        if (_isMandatoryModalOpen)
+        {
+            if (_updateDialog != null)
+                RestoreAndActivateChildWindow(_updateDialog);
+            return;
+        }
+
+        if (preloaded?.IsMandatoryUpdate == true)
+        {
+            OpenMandatoryUpdateDialog(preloaded);
+            return;
+        }
+
+        if (preloaded == null && _cachedUpdateResult?.IsMandatoryUpdate == true)
+        {
+            OpenMandatoryUpdateDialog(_cachedUpdateResult);
+            return;
+        }
+
+        if (_updateDialog != null)
+        {
+            _restoreUpdateDialogOnShow = false;
+            if (_updateDialog.Owner == null && IsVisible)
+            {
+                try { _updateDialog.Owner = this; } catch { }
+            }
+            RestoreAndActivateChildWindow(_updateDialog);
+            return;
+        }
+
+        var dlg = new UpdateDialog(
+            ExitApplicationCompletely,
+            preloaded,
+            isMandatory: false,
+            onMandatoryDiscovered: OnMandatoryUpdateDiscoveredFromModelessDialog,
+            onDownloadEndedWithoutExit: OnModelessUpdateDownloadEndedWithoutExit)
         {
             Owner = IsVisible ? this : null
         };
-        _updateDialog.Closed += (_, _) => _updateDialog = null;
-        _updateDialog.Show();
+        _updateDialog = dlg;
+        dlg.Closed += (_, _) =>
+        {
+            if (ReferenceEquals(_updateDialog, dlg))
+            {
+                _updateDialog = null;
+                _restoreUpdateDialogOnShow = false;
+            }
+
+            if (!_isExiting && !_isMandatoryModalOpen && _deferredMandatoryUpdate != null)
+            {
+                var pendingMandatory = _deferredMandatoryUpdate;
+                _deferredMandatoryUpdate = null;
+                Dispatcher.InvokeAsync(() => OpenMandatoryUpdateDialog(pendingMandatory));
+            }
+        };
+        dlg.Show();
     }
 
+    // =========================================================================
+    // System Tray, Owned Window Lifecycle & Clean Shutdown
+    // =========================================================================
     private void InitializeSystemTray()
     {
         try
         {
             System.Drawing.Icon? ico = null;
-            string icoFile = Path.Combine(AppContext.BaseDirectory, "app.ico");
+            string icoFile = System.IO.Path.Combine(AppContext.BaseDirectory, "app.ico");
             if (File.Exists(icoFile))
             {
                 ico = new System.Drawing.Icon(icoFile);
@@ -159,32 +516,36 @@ public partial class MainWindow : Window
             {
                 ico = System.Drawing.Icon.ExtractAssociatedIcon(Environment.ProcessPath);
             }
+            _customTrayIcon = ico;
 
             var menu = new System.Windows.Forms.ContextMenuStrip();
-            menu.Items.Add("打开流量监控", null, (_, _) => Dispatcher.Invoke(BringToFrontFromTray));
-            menu.Items.Add("显示 / 隐藏网速悬浮窗", null, (_, _) => Dispatcher.Invoke(ToggleFloatingWidget));
-            menu.Items.Add("切换白天 / 夜晚毛玻璃", null, (_, _) => Dispatcher.Invoke(ToggleDayNightTheme));
-            menu.Items.Add("启用 / 暂停内核限速引擎", null, (_, _) => Dispatcher.Invoke(ToggleOrElevateEngine));
-            menu.Items.Add("检查在线更新...", null, (_, _) => Dispatcher.Invoke(() =>
+            menu.Items.Add("打开流量监控", null, (_, _) => Dispatcher.InvokeAsync(BringToFrontFromTray));
+            menu.Items.Add("显示 / 隐藏网速悬浮窗", null, (_, _) => Dispatcher.InvokeAsync(ToggleFloatingWidget));
+            menu.Items.Add("切换白天 / 夜晚毛玻璃", null, (_, _) => Dispatcher.InvokeAsync(ToggleDayNightTheme));
+            menu.Items.Add("启用 / 暂停内核限速引擎", null, (_, _) => Dispatcher.InvokeAsync(ToggleOrElevateEngine));
+            menu.Items.Add("检查在线更新...", null, (_, _) => Dispatcher.InvokeAsync(() =>
             {
+                if (_isExiting) return;
                 BringToFrontFromTray();
                 OpenUpdateDialog(_cachedUpdateResult);
             }));
             menu.Items.Add(new System.Windows.Forms.ToolStripSeparator());
-            menu.Items.Add("彻底退出程序", null, (_, _) => Dispatcher.Invoke(ExitApplicationCompletely));
+            menu.Items.Add("彻底退出程序", null, (_, _) => Dispatcher.InvokeAsync(ExitApplicationCompletely));
+            _trayMenu = menu;
 
             _trayIcon = new System.Windows.Forms.NotifyIcon
             {
-                Icon = ico ?? System.Drawing.SystemIcons.Shield,
+                Icon = _customTrayIcon ?? System.Drawing.SystemIcons.Shield,
                 Text = "流量监控",
                 Visible = true,
-                ContextMenuStrip = menu,
+                ContextMenuStrip = _trayMenu,
             };
+            _lastTrayTooltip = "流量监控";
             _trayIcon.MouseClick += (_, ev) =>
             {
                 if (ev.Button == System.Windows.Forms.MouseButtons.Left)
                 {
-                    Dispatcher.Invoke(BringToFrontFromTray);
+                    Dispatcher.InvokeAsync(BringToFrontFromTray);
                 }
             };
         }
@@ -194,41 +555,211 @@ public partial class MainWindow : Window
         }
     }
 
+    private static void RestoreAndActivateChildWindow(Window win)
+    {
+        if (!win.IsVisible) win.Show();
+        if (win.WindowState == WindowState.Minimized)
+            win.WindowState = WindowState.Normal;
+        win.Activate();
+    }
+
+    private void HideToTray()
+    {
+        if (_connectionsWindow != null && _connectionsWindow.IsLoaded && _connectionsWindow.IsVisible)
+        {
+            _restoreConnectionsOnShow = true;
+            _connectionsWindow.Hide();
+        }
+
+        if (_speedLimitWindow != null && _speedLimitWindow.IsLoaded && _speedLimitWindow.IsVisible)
+        {
+            _restoreSpeedLimitOnShow = true;
+            _speedLimitWindow.Hide();
+        }
+
+        if (_updateDialog != null && _updateDialog.IsLoaded && _updateDialog.IsVisible)
+        {
+            bool keepUpdateDialogVisible = _updateDialog.IsDownloading || _updateDialog.IsMandatory;
+
+            if (keepUpdateDialogVisible)
+            {
+                if (ReferenceEquals(_updateDialog.Owner, this))
+                {
+                    _updateDialog.Owner = null;
+                }
+                _restoreUpdateDialogOnShow = false;
+            }
+            else
+            {
+                _restoreUpdateDialogOnShow = true;
+                _updateDialog.Hide();
+            }
+        }
+
+        Hide();
+    }
+
     public void BringToFrontFromTray()
     {
-        if (!IsVisible) Show();
-        if (WindowState == WindowState.Minimized)
-            WindowState = WindowState.Normal;
-        Activate();
-        Topmost = true;
-        Topmost = false;
-        Focus();
+        if (_isExiting) return;
+
+        _isRestoringFromTray = true;
+        try
+        {
+            if (!IsVisible) Show();
+            if (WindowState == WindowState.Minimized)
+                WindowState = WindowState.Normal;
+            Activate();
+            Topmost = true;
+            Topmost = false;
+            Focus();
+        }
+        finally
+        {
+            _isRestoringFromTray = false;
+        }
+
+        if (_restoreConnectionsOnShow && _connectionsWindow != null && _connectionsWindow.IsLoaded)
+        {
+            _restoreConnectionsOnShow = false;
+            RestoreAndActivateChildWindow(_connectionsWindow);
+        }
+
+        if (_restoreSpeedLimitOnShow && _speedLimitWindow != null && _speedLimitWindow.IsLoaded)
+        {
+            _restoreSpeedLimitOnShow = false;
+            RestoreAndActivateChildWindow(_speedLimitWindow);
+        }
+
+        if (_updateDialog != null && _updateDialog.IsLoaded)
+        {
+            if (_restoreUpdateDialogOnShow)
+            {
+                _restoreUpdateDialogOnShow = false;
+                if (_updateDialog.Owner == null && IsVisible)
+                {
+                    try { _updateDialog.Owner = this; } catch { }
+                }
+                RestoreAndActivateChildWindow(_updateDialog);
+            }
+            else if (_updateDialog.IsVisible)
+            {
+                if (_updateDialog.Owner == null && IsVisible)
+                {
+                    try { _updateDialog.Owner = this; } catch { }
+                }
+                RestoreAndActivateChildWindow(_updateDialog);
+            }
+        }
+
+        FlushPendingTickUiIfNeeded();
+        if (_isHistoryTab)
+        {
+            _ = RefreshHistoryViewAsync();
+        }
+
+        if (!_isExiting &&
+            _deferredMandatoryUpdate != null &&
+            !_isMandatoryModalOpen &&
+            (_updateDialog == null || !_updateDialog.IsDownloading) &&
+            !Dispatcher.HasShutdownStarted &&
+            !Dispatcher.HasShutdownFinished)
+        {
+            var pending = _deferredMandatoryUpdate;
+            _deferredMandatoryUpdate = null;
+            _ = Dispatcher.InvokeAsync(() => OpenMandatoryUpdateDialog(pending));
+        }
+    }
+
+    public void CleanupForExit()
+    {
+        _isExiting = true;
+        _allowRealExit = true;
+
+        if (Interlocked.Exchange(ref _cleanedUp, 1) != 0)
+            return;
+
+        _store.RulesChanged -= OnStoreRulesChanged;
+        _store.SettingsChanged -= OnStoreSettingsChanged;
+        _engine.TickUpdated -= OnEngineTickReceived;
+
+        _searchDebounceTimer.Stop();
+        var histCts = Interlocked.Exchange(ref _historyLoadCts, null);
+        try { histCts?.Cancel(); } catch { }
+
+        try { _floatingWindow?.CloseForShutdown(); } catch { }
+        _floatingWindow = null;
+
+        try { _connectionsWindow?.Close(); } catch { }
+        _connectionsWindow = null;
+
+        try { _speedLimitWindow?.Close(); } catch { }
+        _speedLimitWindow = null;
+
+        try
+        {
+            _updateDialog?.AllowCloseForShutdown();
+            _updateDialog?.Close();
+        }
+        catch { }
+        _updateDialog = null;
+
+        if (_trayIcon != null)
+        {
+            try
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.ContextMenuStrip = null;
+                _trayIcon.Dispose();
+            }
+            catch { }
+            _trayIcon = null;
+        }
+
+        if (_trayMenu != null)
+        {
+            try { _trayMenu.Dispose(); } catch { }
+            _trayMenu = null;
+        }
+
+        if (_customTrayIcon != null)
+        {
+            try { _customTrayIcon.Dispose(); } catch { }
+            _customTrayIcon = null;
+        }
+
+        try { _engine.Dispose(); } catch { }
     }
 
     public void ExitApplicationCompletely()
     {
+        if (_isExiting) return;
+        _isExiting = true;
         _allowRealExit = true;
-        _floatingWindow?.Close();
-        _connectionsWindow?.Close();
-        _speedLimitWindow?.Close();
-        if (_trayIcon != null)
+
+        CleanupForExit();
+        try
         {
-            _trayIcon.Visible = false;
-            _trayIcon.Dispose();
-            _trayIcon = null;
+            Application.Current?.Shutdown();
         }
-        _engine.Dispose();
-        Application.Current.Shutdown();
+        catch { }
     }
 
     private void MainWindow_Closing(object? sender, System.ComponentModel.CancelEventArgs e)
     {
+        if (_isExiting)
+        {
+            CleanupForExit();
+            return;
+        }
+
         if (!_allowRealExit && _store.GetSettings().MinimizeToTrayOnClose && _trayIcon != null)
         {
             e.Cancel = true;
-            Hide();
+            HideToTray();
             return;
         }
+
         ExitApplicationCompletely();
     }
 
@@ -246,8 +777,8 @@ public partial class MainWindow : Window
             EngineSwitchBtn.Content = s.EngineEnabled ? "🛡 限速引擎: 开" : "🛡 限速引擎: 停";
         }
 
-        bool autoOn = StartupTaskHelper.IsAutoStartEnabled();
-        AutoStartBtn.Content = autoOn ? "🚀 自启: 开" : "🚀 自启: 关";
+        // Zero-latency read from cached state (never blocks UI thread with schtasks.exe)
+        AutoStartBtn.Content = _cachedAutoStartEnabled ? "🚀 自启: 开" : "🚀 自启: 关";
     }
 
     private void UpdateRulesButtonCount()
@@ -257,46 +788,129 @@ public partial class MainWindow : Window
     }
 
     // =========================================================================
-    // 1-Second Engine Tick Update (Zero-Flicker In-Place Diff)
+    // 1-Second Engine Tick Update (Coalesced, Idle-Skipped, Zero-Flicker Diff)
     // =========================================================================
-    private void OnEngineTick(RealtimeTickEventArgs args)
+    private void OnEngineTickReceived(RealtimeTickEventArgs args)
     {
+        if (_isExiting) return;
+        long seqNow = Volatile.Read(ref _rulesChangedSeq);
+        long guaranteedSeq = Interlocked.Exchange(ref _lastTickReceivedRulesSeq, seqNow);
+        Interlocked.Exchange(ref _pendingTick, new CoalescedTick(args, guaranteedSeq));
+        if (Interlocked.Exchange(ref _tickDispatchQueued, 1) == 0)
+        {
+            Dispatcher.InvokeAsync(ProcessCoalescedTick);
+        }
+    }
+
+    private void ProcessCoalescedTick()
+    {
+        Interlocked.Exchange(ref _tickDispatchQueued, 0);
+        if (_isExiting) return;
+
+        var tick = Interlocked.Exchange(ref _pendingTick, null);
+        if (tick == null) return;
+
+        OnEngineTick(tick);
+
+        if (!_isExiting &&
+            Volatile.Read(ref _pendingTick) != null &&
+            Interlocked.Exchange(ref _tickDispatchQueued, 1) == 0)
+        {
+            Dispatcher.InvokeAsync(ProcessCoalescedTick);
+        }
+    }
+
+    private void OnEngineTick(CoalescedTick tick)
+    {
+        var args = tick.Args;
+        _lastAppliedTick = tick;
         _latestSnapshots = args.Apps;
+        _latestSnapshotsRulesSeq = tick.GuaranteedRulesSeq;
+
+        if (_floatingWindow != null && _floatingWindow.IsVisible)
+        {
+            _floatingWindow.UpdateMetrics(
+                args.TotalDownloadSpeed,
+                args.TotalUploadSpeed,
+                args.TodayTotalDownloadBytes,
+                args.TodayTotalUploadBytes);
+        }
+
+        string? downStr = null;
+        string? upStr = null;
+
+        if (_trayIcon != null)
+        {
+            downStr = FormatUtils.FormatSpeed(args.TotalDownloadSpeed);
+            upStr = FormatUtils.FormatSpeed(args.TotalUploadSpeed);
+            string tip = $"流量监控 ({UpdateService.CurrentDisplayVersion})\n下载: {downStr} | 上传: {upStr}";
+            if (tip.Length > 63) tip = tip[..63];
+            if (!string.Equals(_lastTrayTooltip, tip, StringComparison.Ordinal))
+            {
+                _lastTrayTooltip = tip;
+                _trayIcon.Text = tip;
+            }
+        }
+
+        if (!IsVisible || WindowState == WindowState.Minimized)
+        {
+            _realtimeUiDirtyWhileHidden = true;
+            return;
+        }
+
+        _realtimeUiDirtyWhileHidden = false;
+        downStr ??= FormatUtils.FormatSpeed(args.TotalDownloadSpeed);
+        upStr ??= FormatUtils.FormatSpeed(args.TotalUploadSpeed);
+        ApplyTickToMainWindowUi(args, downStr, upStr);
+    }
+
+    private void FlushPendingTickUiIfNeeded()
+    {
+        if (_isExiting || !IsVisible || WindowState == WindowState.Minimized)
+            return;
+
+        var tick = Interlocked.Exchange(ref _pendingTick, null)
+            ?? (_realtimeUiDirtyWhileHidden ? _lastAppliedTick : null);
+        if (tick == null) return;
+
+        var args = tick.Args;
+        _realtimeUiDirtyWhileHidden = false;
+        _lastAppliedTick = tick;
+        _latestSnapshots = args.Apps;
+        _latestSnapshotsRulesSeq = tick.GuaranteedRulesSeq;
 
         string downStr = FormatUtils.FormatSpeed(args.TotalDownloadSpeed);
         string upStr = FormatUtils.FormatSpeed(args.TotalUploadSpeed);
+        ApplyTickToMainWindowUi(args, downStr, upStr);
+    }
 
+    private void ApplyTickToMainWindowUi(RealtimeTickEventArgs args, string downStr, string upStr)
+    {
         TotalDownSpeedText.Text = $"↓ {downStr}";
         TotalUpSpeedText.Text = $"↑ {upStr}";
         EngineStatusFooterText.Text = args.EngineStatusText;
 
+        string dotBrushKey;
         if (!args.IsElevated)
         {
-            EngineDot.Fill = (Brush)FindResource("UpSpeedBrush");
+            dotBrushKey = "UpSpeedBrush";
             EngineShortText.Text = "普通权限（仅连接查看）";
         }
         else if (args.IsKernelMonitorActive)
         {
-            EngineDot.Fill = (Brush)FindResource("SuccessBrush");
+            dotBrushKey = "SuccessBrush";
             EngineShortText.Text = args.IsShaperActive ? "监控+限速生效中" : "实时监控中";
         }
         else
         {
-            EngineDot.Fill = (Brush)FindResource("MutedTextBrush");
+            dotBrushKey = "MutedTextBrush";
             EngineShortText.Text = "引擎已暂停";
         }
 
-        _floatingWindow?.UpdateMetrics(
-            args.TotalDownloadSpeed,
-            args.TotalUploadSpeed,
-            args.TodayTotalDownloadBytes,
-            args.TodayTotalUploadBytes);
-
-        if (_trayIcon != null)
+        if (!string.Equals(_lastEngineDotBrushKey, dotBrushKey, StringComparison.Ordinal))
         {
-            string tip = $"流量监控 ({UpdateService.CurrentDisplayVersion})\n下载: {downStr} | 上传: {upStr}";
-            if (tip.Length > 63) tip = tip[..63];
-            _trayIcon.Text = tip;
+            _lastEngineDotBrushKey = dotBrushKey;
+            EngineDot.SetResourceReference(Shape.FillProperty, dotBrushKey);
         }
 
         if (!_isHistoryTab)
@@ -308,6 +922,7 @@ public partial class MainWindow : Window
     private void ApplyRealtimeSnapshotsToCollection()
     {
         string kw = (SearchBox.Text ?? "").Trim();
+        bool refreshRulesFromStore = _latestSnapshotsRulesSeq != Volatile.Read(ref _rulesChangedSeq);
 
         IEnumerable<RealtimeAppSnapshot> query = _latestSnapshots;
         if (_rtCategoryFilter.HasValue)
@@ -323,15 +938,44 @@ public partial class MainWindow : Window
 
         query = (_rtSortColumn, _rtSortDesc) switch
         {
-            ("Name", false) => query.OrderBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Name", true)  => query.OrderByDescending(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Down", false) => query.OrderBy(s => s.DownloadSpeedBytesPerSec).ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Down", true)  => query.OrderByDescending(s => s.DownloadSpeedBytesPerSec).ThenByDescending(s => s.ConnectionCount),
-            ("Up", false)   => query.OrderBy(s => s.UploadSpeedBytesPerSec).ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Up", true)    => query.OrderByDescending(s => s.UploadSpeedBytesPerSec).ThenByDescending(s => s.DownloadSpeedBytesPerSec).ThenByDescending(s => s.ConnectionCount),
-            ("Conn", false) => query.OrderBy(s => s.ConnectionCount).ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Conn", true)  => query.OrderByDescending(s => s.ConnectionCount).ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase),
-            _               => query.OrderByDescending(s => s.UploadSpeedBytesPerSec).ThenByDescending(s => s.ConnectionCount),
+            ("Name", false) => query
+                .OrderBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            ("Name", true) => query
+                .OrderByDescending(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            ("Down", false) => query
+                .OrderBy(s => s.DownloadSpeedBytesPerSec)
+                .ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            ("Down", true) => query
+                .OrderByDescending(s => s.DownloadSpeedBytesPerSec)
+                .ThenByDescending(s => s.ConnectionCount)
+                .ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            ("Up", false) => query
+                .OrderBy(s => s.UploadSpeedBytesPerSec)
+                .ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            ("Up", true) => query
+                .OrderByDescending(s => s.UploadSpeedBytesPerSec)
+                .ThenByDescending(s => s.DownloadSpeedBytesPerSec)
+                .ThenByDescending(s => s.ConnectionCount)
+                .ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            ("Conn", false) => query
+                .OrderBy(s => s.ConnectionCount)
+                .ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            ("Conn", true) => query
+                .OrderByDescending(s => s.ConnectionCount)
+                .ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
+            _ => query
+                .OrderByDescending(s => s.UploadSpeedBytesPerSec)
+                .ThenByDescending(s => s.ConnectionCount)
+                .ThenBy(s => s.Metadata.ExeName, StringComparer.OrdinalIgnoreCase)
+                .ThenBy(s => s.Metadata.AppKey, StringComparer.OrdinalIgnoreCase),
         };
 
         var desired = query.ToList();
@@ -358,12 +1002,16 @@ public partial class MainWindow : Window
             {
                 vm = new RealtimeRowViewModel(key);
                 vm.UpdateFromSnapshot(snap);
+                if (refreshRulesFromStore)
+                    vm.ApplyRuleBadge(_store.FindMatchingRule(vm.ExeName, vm.ExePath));
                 _realtimeMap[key] = vm;
                 _realtimeRows.Insert(targetIdx, vm);
             }
             else
             {
                 vm.UpdateFromSnapshot(snap);
+                if (refreshRulesFromStore)
+                    vm.ApplyRuleBadge(_store.FindMatchingRule(vm.ExeName, vm.ExePath));
                 int curIdx = _realtimeRows.IndexOf(vm);
                 if (curIdx >= 0 && curIdx != targetIdx)
                 {
@@ -380,6 +1028,7 @@ public partial class MainWindow : Window
 
     private void ToggleOrElevateEngine()
     {
+        if (_isExiting) return;
         if (!_engine.IsElevated)
         {
             try
@@ -390,47 +1039,102 @@ public partial class MainWindow : Window
                     var psi = new ProcessStartInfo
                     {
                         FileName = exePath,
-                        Arguments = "--no-elevate",
+                        Arguments = $"--no-elevate --wait-pid {Environment.ProcessId}",
                         UseShellExecute = true,
                         Verb = "runas",
                         WorkingDirectory = AppContext.BaseDirectory,
                     };
-                    Process.Start(psi);
+                    using var proc = Process.Start(psi);
+                    if (proc == null) return;
+
+                    (Application.Current as App)?.ReleaseSingleInstanceForRelaunch();
                     ExitApplicationCompletely();
                 }
             }
             catch
             {
-                GlassMessageDialog.ShowInfo(this, "未授予管理员权限", "加载微软签名的 WinDivert 测速与限速驱动需要管理员权限，请在系统 UAC 提示中点击「是」。");
+                GlassMessageDialog.ShowInfo(
+                    IsVisible ? this : null,
+                    "未授予管理员权限",
+                    "加载微软签名的 WinDivert 测速与限速驱动需要管理员权限，请在系统 UAC 提示中点击「是」。");
             }
             return;
         }
 
         bool current = _store.GetSettings().EngineEnabled;
         _store.UpdateSettings(s => s.EngineEnabled = !current);
-        SyncTopBarButtons();
     }
 
-    private void AutoStartBtn_Click(object sender, RoutedEventArgs e)
+    private async void AutoStartBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (_isTogglingAutoStart || _isExiting) return;
+
         if (!_engine.IsElevated)
         {
-            GlassMessageDialog.ShowInfo(this, "需要管理员权限", "请先点击「🔑 提权开启限速」以管理员模式运行，即可一键配置免弹窗开机静默自启。");
+            GlassMessageDialog.ShowInfo(
+                IsVisible ? this : null,
+                "需要管理员权限",
+                "请先点击「🔑 提权开启限速」以管理员模式运行，即可一键配置免弹窗开机静默自启。");
             return;
         }
 
         string? exePath = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(exePath)) return;
 
-        bool currentlyEnabled = StartupTaskHelper.IsAutoStartEnabled();
-        if (StartupTaskHelper.SetAutoStart(!currentlyEnabled, exePath, out string msg))
+        _isTogglingAutoStart = true;
+        AutoStartBtn.IsEnabled = false;
+        try
         {
+            if (!_initialAutoStartResolved && _initialAutoStartTask != null)
+            {
+                try
+                {
+                    _cachedAutoStartEnabled = await _initialAutoStartTask;
+                }
+                catch { }
+                _initialAutoStartResolved = true;
+            }
+
+            if (_isExiting) return;
+
+            Interlocked.Increment(ref _autoStartMutationVersion);
+            bool target = !_cachedAutoStartEnabled;
+
+            var (ok, msg) = await Task.Run(() =>
+            {
+                bool success = StartupTaskHelper.SetAutoStart(target, exePath, out string err);
+                return (success, err);
+            });
+
+            bool actualState = await StartupTaskHelper.IsAutoStartEnabledAsync(forceRefresh: true);
+            if (_isExiting) return;
+
+            _cachedAutoStartEnabled = actualState;
             SyncTopBarButtons();
-            GlassMessageDialog.ShowInfo(this, "开机自启设置", msg);
+
+            if (!ok)
+            {
+                GlassMessageDialog.ShowInfo(IsVisible ? this : null, "设置失败", msg);
+            }
+            else if (IsVisible)
+            {
+                GlassMessageDialog.ShowInfo(this, "开机自启设置", msg);
+            }
         }
-        else
+        catch (Exception ex)
         {
-            GlassMessageDialog.ShowInfo(this, "设置失败", msg);
+            if (!_isExiting)
+            {
+                GlassMessageDialog.ShowInfo(IsVisible ? this : null, "设置失败", ex.Message);
+            }
+        }
+        finally
+        {
+            _isTogglingAutoStart = false;
+            if (!_isExiting)
+            {
+                AutoStartBtn.IsEnabled = true;
+            }
         }
     }
 
@@ -438,10 +1142,10 @@ public partial class MainWindow : Window
 
     private void ToggleDayNightTheme()
     {
+        if (_isExiting) return;
         bool nextDark = !_store.GetSettings().IsDarkMode;
         _store.UpdateSettings(s => s.IsDarkMode = nextDark);
         ThemeManager.ApplyTheme(nextDark);
-        SyncTopBarButtons();
         if (CalendarPopup.IsOpen) RenderDualCalendar();
     }
 
@@ -449,6 +1153,7 @@ public partial class MainWindow : Window
 
     private void ToggleFloatingWidget()
     {
+        if (_isExiting) return;
         bool show = !_store.GetSettings().ShowFloatingWidget;
         _store.UpdateSettings(s => s.ShowFloatingWidget = show);
         EnsureFloatingWidgetVisible(show);
@@ -456,6 +1161,7 @@ public partial class MainWindow : Window
 
     private void EnsureFloatingWidgetVisible(bool visible)
     {
+        if (_isExiting) return;
         if (visible)
         {
             if (_floatingWindow == null)
@@ -463,7 +1169,19 @@ public partial class MainWindow : Window
                 _floatingWindow = new FloatingSpeedWindow(_store, BringToFrontFromTray, ToggleDayNightTheme);
                 _floatingWindow.Closed += (_, _) => _floatingWindow = null;
             }
-            _floatingWindow.Show();
+            if (!_floatingWindow.IsVisible)
+            {
+                _floatingWindow.Show();
+            }
+            if (_lastAppliedTick != null)
+            {
+                var args = _lastAppliedTick.Args;
+                _floatingWindow.UpdateMetrics(
+                    args.TotalDownloadSpeed,
+                    args.TotalUploadSpeed,
+                    args.TodayTotalDownloadBytes,
+                    args.TodayTotalUploadBytes);
+            }
         }
         else
         {
@@ -486,15 +1204,16 @@ public partial class MainWindow : Window
     private void TabRealtime_Click(object sender, MouseButtonEventArgs e)
     {
         if (!_isHistoryTab) return;
+        _searchDebounceTimer.Stop();
         _isHistoryTab = false;
         RealtimePanel.Visibility = Visibility.Visible;
         HistoryPanel.Visibility = Visibility.Collapsed;
 
-        TabRealtimeLabel.Foreground = (Brush)FindResource("AccentBrush");
+        TabRealtimeLabel.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
         TabRealtimeLabel.FontWeight = FontWeights.SemiBold;
         TabRealtimeBar.Visibility = Visibility.Visible;
 
-        TabHistoryLabel.Foreground = (Brush)FindResource("SecondaryTextBrush");
+        TabHistoryLabel.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
         TabHistoryLabel.FontWeight = FontWeights.Normal;
         TabHistoryBar.Visibility = Visibility.Collapsed;
 
@@ -504,20 +1223,20 @@ public partial class MainWindow : Window
     private void TabHistory_Click(object sender, MouseButtonEventArgs e)
     {
         if (_isHistoryTab) return;
+        _searchDebounceTimer.Stop();
         _isHistoryTab = true;
         RealtimePanel.Visibility = Visibility.Collapsed;
         HistoryPanel.Visibility = Visibility.Visible;
 
-        TabHistoryLabel.Foreground = (Brush)FindResource("AccentBrush");
+        TabHistoryLabel.SetResourceReference(TextBlock.ForegroundProperty, "AccentBrush");
         TabHistoryLabel.FontWeight = FontWeights.SemiBold;
         TabHistoryBar.Visibility = Visibility.Visible;
 
-        TabRealtimeLabel.Foreground = (Brush)FindResource("SecondaryTextBrush");
+        TabRealtimeLabel.SetResourceReference(TextBlock.ForegroundProperty, "SecondaryTextBrush");
         TabRealtimeLabel.FontWeight = FontWeights.Normal;
         TabRealtimeBar.Visibility = Visibility.Collapsed;
 
-        _store.FlushHistoryIfDirty();
-        RefreshHistoryView();
+        _ = RefreshHistoryViewAsync();
     }
 
     private void SearchBox_TextChanged(object sender, TextChangedEventArgs e)
@@ -526,13 +1245,19 @@ public partial class MainWindow : Window
         SearchPlaceholder.Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
         ClearSearchBtn.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
 
+        _searchDebounceTimer.Stop();
+        _searchDebounceTimer.Start();
+    }
+
+    private void ClearSearchBtn_Click(object sender, RoutedEventArgs e)
+    {
+        SearchBox.Text = "";
+        _searchDebounceTimer.Stop();
         if (_isHistoryTab)
-            RefreshHistoryView();
+            _ = RefreshHistoryViewAsync();
         else
             ApplyRealtimeSnapshotsToCollection();
     }
-
-    private void ClearSearchBtn_Click(object sender, RoutedEventArgs e) => SearchBox.Text = "";
 
     // =========================================================================
     // Realtime Table Sorting, Filtering & Row Actions
@@ -561,7 +1286,7 @@ public partial class MainWindow : Window
         AddCategoryMenuItem(cm, "全部类别", null, _rtCategoryFilter, val =>
         {
             _rtCategoryFilter = val;
-            RtCategoryFilterBtn.Content = val.HasValue ? $"{val.Value.ToDisplayText()} ▽" : "程序类别  ▽";
+            RtCategoryFilterBtn.Content = "程序类别  ▽";
             ApplyRealtimeSnapshotsToCollection();
         });
         AddCategoryMenuItem(cm, "第三方程序", AppCategory.ThirdParty, _rtCategoryFilter, val =>
@@ -574,6 +1299,12 @@ public partial class MainWindow : Window
         {
             _rtCategoryFilter = val;
             RtCategoryFilterBtn.Content = "系统程序 ▽";
+            ApplyRealtimeSnapshotsToCollection();
+        });
+        AddCategoryMenuItem(cm, "无效程序", AppCategory.InvalidApp, _rtCategoryFilter, val =>
+        {
+            _rtCategoryFilter = val;
+            RtCategoryFilterBtn.Content = "无效程序 ▽";
             ApplyRealtimeSnapshotsToCollection();
         });
 
@@ -666,7 +1397,7 @@ public partial class MainWindow : Window
         var existing = _store.FindMatchingRule(exeName, exePath);
         var dlg = new EditSpeedLimitDialog(exeName, displayName, exePath, cat, icon, existing)
         {
-            Owner = this
+            Owner = IsVisible ? this : null
         };
         if (dlg.ShowDialog() == true)
         {
@@ -702,7 +1433,10 @@ public partial class MainWindow : Window
 
         if (FormatUtils.IsCriticalSystemOrSecurityApp(exeName, cat))
         {
-            if (!GlassMessageDialog.ShowConfirm(this, "谨慎操作提醒", $"「{exeName}」属于系统核心或杀毒安全组件，禁止其联网可能导致网络异常或安全更新失败。确定仍要禁止吗？"))
+            if (!GlassMessageDialog.ShowConfirm(
+                    IsVisible ? this : null,
+                    "谨慎操作提醒",
+                    $"「{exeName}」属于系统核心或杀毒安全组件，禁止其联网可能导致网络异常或安全更新失败。确定仍要禁止吗？"))
                 return;
         }
 
@@ -735,15 +1469,24 @@ public partial class MainWindow : Window
 
     private void ConfirmAndKillProcess(string exeName)
     {
-        if (!GlassMessageDialog.ShowConfirm(this, "结束进程确认", $"确定要强制关闭所有正在运行的「{exeName}」进程吗？未保存的数据可能会丢失。"))
+        if (!GlassMessageDialog.ShowConfirm(
+                IsVisible ? this : null,
+                "结束进程确认",
+                $"确定要强制关闭所有正在运行的「{exeName}」进程吗？未保存的数据可能会丢失。"))
             return;
 
-        string targetName = Path.GetFileNameWithoutExtension(exeName);
+        string targetName = System.IO.Path.GetFileNameWithoutExtension(exeName);
         int killed = 0;
+        bool skippedSelf = false;
         foreach (var p in Process.GetProcessesByName(targetName))
         {
             try
             {
+                if (p.Id == Environment.ProcessId)
+                {
+                    skippedSelf = true;
+                    continue;
+                }
                 p.Kill();
                 killed++;
             }
@@ -753,7 +1496,12 @@ public partial class MainWindow : Window
 
         if (killed == 0)
         {
-            GlassMessageDialog.ShowInfo(this, "结束进程失败", "未能终止该进程（可能已退出或需要管理员权限）。");
+            GlassMessageDialog.ShowInfo(
+                IsVisible ? this : null,
+                "结束进程失败",
+                skippedSelf
+                    ? "无法直接强制结束流量监控自身，请通过系统托盘右键「彻底退出程序」安全退出。"
+                    : "未能终止该进程（可能已退出或需要管理员权限）。");
         }
     }
 
@@ -763,37 +1511,49 @@ public partial class MainWindow : Window
     {
         if (_connectionsWindow != null && _connectionsWindow.IsLoaded)
         {
-            _connectionsWindow.ReloadConnections();
-            _connectionsWindow.Activate();
+            _restoreConnectionsOnShow = false;
+            RestoreAndActivateChildWindow(_connectionsWindow);
+            _connectionsWindow.ExpandAndReload(expandAppKey);
             return;
         }
 
         _connectionsWindow = new AllConnectionsWindow(_store, _metaCache, expandAppKey)
         {
-            Owner = this
+            Owner = IsVisible ? this : null
         };
-        _connectionsWindow.Closed += (_, _) => _connectionsWindow = null;
+        _connectionsWindow.Closed += (_, _) =>
+        {
+            _connectionsWindow = null;
+            _restoreConnectionsOnShow = false;
+        };
         _connectionsWindow.Show();
     }
 
-    private void OpenSpeedLimits_Click(object sender, RoutedEventArgs e)
+    private void OpenSpeedLimits_Click(object sender, RoutedEventArgs e) => OpenSpeedLimitListWindow();
+
+    private void OpenSpeedLimitListWindow()
     {
         if (_speedLimitWindow != null && _speedLimitWindow.IsLoaded)
         {
-            _speedLimitWindow.Activate();
+            _restoreSpeedLimitOnShow = false;
+            RestoreAndActivateChildWindow(_speedLimitWindow);
             return;
         }
 
         _speedLimitWindow = new SpeedLimitListWindow(_store, _metaCache)
         {
-            Owner = this
+            Owner = IsVisible ? this : null
         };
-        _speedLimitWindow.Closed += (_, _) => _speedLimitWindow = null;
+        _speedLimitWindow.Closed += (_, _) =>
+        {
+            _speedLimitWindow = null;
+            _restoreSpeedLimitOnShow = false;
+        };
         _speedLimitWindow.Show();
     }
 
     // =========================================================================
-    // History View & Dual-Month Calendar Range Picker (Screenshot 2)
+    // History View (Async Off-Thread Query) & Dual-Month Calendar Range Picker
     // =========================================================================
     private void UpdateDateRangeButtonLabel()
     {
@@ -807,55 +1567,156 @@ public partial class MainWindow : Window
         }
     }
 
-    private void RefreshHistoryView()
+    private void SyncDefaultHistoryDateToTodayIfNeeded()
     {
-        var (totalDown, totalUp, entries) = _store.QueryHistory(_histStartDate, _histEndDate);
-        HistTotalDownText.Text = FormatUtils.FormatBytes(totalDown);
-        HistTotalUpText.Text = FormatUtils.FormatBytes(totalUp);
-
-        string kw = (SearchBox.Text ?? "").Trim();
-        var vms = new List<HistoryRowViewModel>(entries.Count);
-
-        foreach (var item in entries)
+        // 24/7 midnight rollover: advance default single-day range to today if user hasn't picked a custom range
+        if (!_histUserPickedCustomRange)
         {
-            var meta = _metaCache.ResolveFromStored(item.AppKey, item.ExeName, item.DisplayName, item.ExePath);
-            if (_histCategoryFilter.HasValue && meta.Category != _histCategoryFilter.Value)
-                continue;
-            if (!string.IsNullOrEmpty(kw) &&
-                !meta.ExeName.Contains(kw, StringComparison.OrdinalIgnoreCase) &&
-                !meta.DisplayName.Contains(kw, StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            var row = new HistoryRowViewModel
+            var today = DateOnly.FromDateTime(DateTime.Now);
+            if (_histStartDate != today || _histEndDate != today)
             {
-                AppKey = meta.AppKey,
-                ExeName = meta.ExeName,
-                DisplayName = meta.DisplayName,
-                ExePath = meta.ExePath,
-                Category = meta.Category,
-                Icon = meta.Icon,
-                DownloadBytes = item.DownloadBytes,
-                UploadBytes = item.UploadBytes,
-            };
-            row.ApplyRuleBadge(_store.FindMatchingRule(meta.ExeName, meta.ExePath));
-            vms.Add(row);
+                _histStartDate = today;
+                _histEndDate = today;
+                _calRightMonth = new DateOnly(today.Year, today.Month, 1);
+                UpdateDateRangeButtonLabel();
+            }
         }
+    }
 
-        IEnumerable<HistoryRowViewModel> sorted = (_histSortColumn, _histSortDesc) switch
+    private async Task RefreshHistoryViewAsync()
+    {
+        if (_isExiting) return;
+
+        SyncDefaultHistoryDateToTodayIfNeeded();
+
+        long version = Interlocked.Increment(ref _historyQueryVersion);
+        long rulesSeqAtStart = Volatile.Read(ref _rulesChangedSeq);
+        var cts = new CancellationTokenSource();
+        var prevCts = Interlocked.Exchange(ref _historyLoadCts, cts);
+        try { prevCts?.Cancel(); } catch { }
+        var ct = cts.Token;
+
+        var startDate = _histStartDate;
+        var endDate = _histEndDate;
+        var catFilter = _histCategoryFilter;
+        var sortCol = _histSortColumn;
+        var sortDesc = _histSortDesc;
+        string kw = (SearchBox.Text ?? "").Trim();
+
+        try
         {
-            ("Name", false)  => vms.OrderBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Name", true)   => vms.OrderByDescending(x => x.ExeName, StringComparer.OrdinalIgnoreCase),
-            ("Down", false)  => vms.OrderBy(x => x.DownloadBytes),
-            ("Down", true)   => vms.OrderByDescending(x => x.DownloadBytes),
-            ("Up", false)    => vms.OrderBy(x => x.UploadBytes),
-            ("Up", true)     => vms.OrderByDescending(x => x.UploadBytes),
-            ("Total", false) => vms.OrderBy(x => x.TotalBytes),
-            _                => vms.OrderByDescending(x => x.TotalBytes),
-        };
+            var result = await Task.Run(() =>
+            {
+                ct.ThrowIfCancellationRequested();
+                var (totalDown, totalUp, entries) = _store.QueryHistory(startDate, endDate);
+                var vms = new List<HistoryRowViewModel>(entries.Count);
 
-        var finalList = sorted.ToList();
-        HistoryItemsControl.ItemsSource = finalList;
-        HistoryEmptyText.Visibility = finalList.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+                foreach (var item in entries)
+                {
+                    ct.ThrowIfCancellationRequested();
+
+                    string safeItemExe = item.ExeName ?? "";
+                    string safeItemDisplay = item.DisplayName ?? "";
+                    var meta = _metaCache.ResolveFromStored(item.AppKey ?? "", safeItemExe, safeItemDisplay, item.ExePath ?? "");
+                    if (catFilter.HasValue && meta.Category != catFilter.Value)
+                        continue;
+
+                    string safeMetaExe = meta.ExeName ?? "";
+                    string safeMetaDisplay = meta.DisplayName ?? "";
+                    string safeMetaPath = meta.ExePath ?? "";
+
+                    if (!string.IsNullOrEmpty(kw) &&
+                        !safeMetaExe.Contains(kw, StringComparison.OrdinalIgnoreCase) &&
+                        !safeMetaDisplay.Contains(kw, StringComparison.OrdinalIgnoreCase) &&
+                        !safeItemExe.Contains(kw, StringComparison.OrdinalIgnoreCase) &&
+                        !safeItemDisplay.Contains(kw, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    var row = new HistoryRowViewModel
+                    {
+                        AppKey = meta.AppKey ?? "",
+                        ExeName = safeMetaExe,
+                        DisplayName = safeMetaDisplay,
+                        ExePath = safeMetaPath,
+                        Category = meta.Category,
+                        Icon = meta.Icon,
+                        DownloadBytes = item.DownloadBytes,
+                        UploadBytes = item.UploadBytes,
+                    };
+                    row.ApplyRuleBadge(_store.FindMatchingRule(safeMetaExe, safeMetaPath));
+                    vms.Add(row);
+                }
+
+                ct.ThrowIfCancellationRequested();
+
+                IEnumerable<HistoryRowViewModel> sorted = (sortCol, sortDesc) switch
+                {
+                    ("Name", false) => vms
+                        .OrderBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                    ("Name", true) => vms
+                        .OrderByDescending(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                    ("Down", false) => vms
+                        .OrderBy(x => x.DownloadBytes)
+                        .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                    ("Down", true) => vms
+                        .OrderByDescending(x => x.DownloadBytes)
+                        .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                    ("Up", false) => vms
+                        .OrderBy(x => x.UploadBytes)
+                        .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                    ("Up", true) => vms
+                        .OrderByDescending(x => x.UploadBytes)
+                        .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                    ("Total", false) => vms
+                        .OrderBy(x => x.TotalBytes)
+                        .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                    _ => vms
+                        .OrderByDescending(x => x.TotalBytes)
+                        .ThenBy(x => x.ExeName, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(x => x.AppKey, StringComparer.OrdinalIgnoreCase),
+                };
+
+                return (totalDown, totalUp, FinalList: sorted.ToList());
+            }, ct);
+
+            if (_isExiting || ct.IsCancellationRequested || Volatile.Read(ref _historyQueryVersion) != version)
+                return;
+
+            HistTotalDownText.Text = FormatUtils.FormatBytes(result.totalDown);
+            HistTotalUpText.Text = FormatUtils.FormatBytes(result.totalUp);
+            _historyRows = result.FinalList;
+            if (Volatile.Read(ref _rulesChangedSeq) != rulesSeqAtStart)
+            {
+                foreach (var vm in _historyRows)
+                {
+                    vm.ApplyRuleBadge(_store.FindMatchingRule(vm.ExeName, vm.ExePath));
+                }
+            }
+            HistoryItemsControl.ItemsSource = _historyRows;
+            HistoryEmptyText.Visibility = _historyRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        catch (OperationCanceledException)
+        {
+            // Superseded by newer search/filter/tab query
+        }
+        catch
+        {
+            // Ignore transient shutdown exceptions
+        }
+        finally
+        {
+            Interlocked.CompareExchange(ref _historyLoadCts, null, cts);
+            cts.Dispose();
+        }
     }
 
     private void HistSortName_Click(object sender, RoutedEventArgs e) => SetHistorySort("Name", defaultDesc: false);
@@ -873,7 +1734,7 @@ public partial class MainWindow : Window
         HistSortUpBtn.Content = "上传流量  " + (_histSortColumn == "Up" ? (_histSortDesc ? "▼" : "▲") : "⇅");
         HistSortTotalBtn.Content = "合计流量  " + (_histSortColumn == "Total" ? (_histSortDesc ? "▼" : "▲") : "⇅");
 
-        RefreshHistoryView();
+        _ = RefreshHistoryViewAsync();
     }
 
     private void HistCategoryFilter_Click(object sender, RoutedEventArgs e)
@@ -883,25 +1744,25 @@ public partial class MainWindow : Window
         {
             _histCategoryFilter = val;
             HistCategoryFilterBtn.Content = "程序类别  ▽";
-            RefreshHistoryView();
+            _ = RefreshHistoryViewAsync();
         });
         AddCategoryMenuItem(cm, "第三方程序", AppCategory.ThirdParty, _histCategoryFilter, val =>
         {
             _histCategoryFilter = val;
             HistCategoryFilterBtn.Content = "第三方程序 ▽";
-            RefreshHistoryView();
+            _ = RefreshHistoryViewAsync();
         });
         AddCategoryMenuItem(cm, "系统程序", AppCategory.SystemApp, _histCategoryFilter, val =>
         {
             _histCategoryFilter = val;
             HistCategoryFilterBtn.Content = "系统程序 ▽";
-            RefreshHistoryView();
+            _ = RefreshHistoryViewAsync();
         });
         AddCategoryMenuItem(cm, "无效程序", AppCategory.InvalidApp, _histCategoryFilter, val =>
         {
             _histCategoryFilter = val;
             HistCategoryFilterBtn.Content = "无效程序 ▽";
-            RefreshHistoryView();
+            _ = RefreshHistoryViewAsync();
         });
 
         cm.PlacementTarget = HistCategoryFilterBtn;
@@ -946,12 +1807,41 @@ public partial class MainWindow : Window
         cm.IsOpen = true;
     }
 
-    private void ClearHistory_Click(object sender, RoutedEventArgs e)
+    private async void ClearHistory_Click(object sender, RoutedEventArgs e)
     {
-        if (GlassMessageDialog.ShowConfirm(this, "清空历史流量", "确定要清空全部已记录的历史流量统计数据吗？该操作不可撤销。", "清空", "取消"))
+        if (_isClearingHistory || _isExiting) return;
+
+        if (!GlassMessageDialog.ShowConfirm(
+                IsVisible ? this : null,
+                "清空历史流量",
+                "确定要清空全部已记录的历史流量统计数据吗？该操作不可撤销。",
+                "清空",
+                "取消"))
         {
-            _store.ClearHistory();
-            RefreshHistoryView();
+            return;
+        }
+
+        if (_isClearingHistory || _isExiting) return;
+        _isClearingHistory = true;
+        var btn = sender as Button;
+        if (btn != null) btn.IsEnabled = false;
+        try
+        {
+            await Task.Run(_store.ClearHistory);
+            if (_isExiting) return;
+            await RefreshHistoryViewAsync();
+        }
+        catch (Exception ex)
+        {
+            if (!_isExiting)
+            {
+                GlassMessageDialog.ShowInfo(IsVisible ? this : null, "清空失败", ex.Message);
+            }
+        }
+        finally
+        {
+            _isClearingHistory = false;
+            if (btn != null && !_isExiting) btn.IsEnabled = true;
         }
     }
 
@@ -964,6 +1854,11 @@ public partial class MainWindow : Window
 
         var anchor = _histEndDate ?? DateOnly.FromDateTime(DateTime.Now);
         _calRightMonth = new DateOnly(anchor.Year, anchor.Month, 1);
+
+        if (DateRangePickerBtn.ActualWidth > 0)
+        {
+            CalendarPopup.HorizontalOffset = DateRangePickerBtn.ActualWidth - 540.0;
+        }
 
         RenderDualCalendar();
         CalendarPopup.IsOpen = true;
@@ -1011,10 +1906,7 @@ public partial class MainWindow : Window
         int dowOffset = ((int)firstOfMonth.DayOfWeek + 6) % 7;
         var startCellDate = firstOfMonth.AddDays(-dowOffset);
 
-        var accentBrush = (Brush)FindResource("AccentBrush");
-        var softRangeBrush = (Brush)FindResource("AccentSoftBgBrush");
-        var primaryText = (Brush)FindResource("PrimaryTextBrush");
-        var mutedText = (Brush)FindResource("MutedTextBrush");
+        var dayBtnStyle = TryFindResource("CalendarDayButtonStyle") as Style;
 
         for (int i = 0; i < 42; i++)
         {
@@ -1034,12 +1926,29 @@ public partial class MainWindow : Window
                 FontSize = 12,
                 Cursor = Cursors.Hand,
                 BorderThickness = new Thickness(0),
-                Background = isEndpoint ? accentBrush : (isInRange ? softRangeBrush : Brushes.Transparent),
-                Foreground = isEndpoint
-                    ? new SolidColorBrush(Color.FromRgb(17, 24, 39))
-                    : (inCurrentMonth ? primaryText : mutedText),
                 FontWeight = isEndpoint ? FontWeights.Bold : FontWeights.Normal,
             };
+
+            if (dayBtnStyle != null)
+            {
+                btn.Style = dayBtnStyle;
+            }
+
+            if (isEndpoint)
+            {
+                btn.SetResourceReference(Control.BackgroundProperty, "AccentBrush");
+                btn.Foreground = CalendarEndpointForeground;
+            }
+            else if (isInRange)
+            {
+                btn.SetResourceReference(Control.BackgroundProperty, "AccentSoftBgBrush");
+                btn.SetResourceReference(Control.ForegroundProperty, inCurrentMonth ? "PrimaryTextBrush" : "MutedTextBrush");
+            }
+            else
+            {
+                btn.Background = Brushes.Transparent;
+                btn.SetResourceReference(Control.ForegroundProperty, inCurrentMonth ? "PrimaryTextBrush" : "MutedTextBrush");
+            }
 
             btn.Click += CalendarDayCell_Click;
             grid.Children.Add(btn);
@@ -1088,6 +1997,7 @@ public partial class MainWindow : Window
         _tempStartDate = today.AddDays(-2);
         _tempEndDate = today;
         _awaitingSecondClick = false;
+        _calRightMonth = new DateOnly(today.Year, today.Month, 1);
         RenderDualCalendar();
     }
 
@@ -1097,6 +2007,7 @@ public partial class MainWindow : Window
         _tempStartDate = today.AddDays(-6);
         _tempEndDate = today;
         _awaitingSecondClick = false;
+        _calRightMonth = new DateOnly(today.Year, today.Month, 1);
         RenderDualCalendar();
     }
 
@@ -1106,6 +2017,7 @@ public partial class MainWindow : Window
         _tempStartDate = today.AddDays(-29);
         _tempEndDate = today;
         _awaitingSecondClick = false;
+        _calRightMonth = new DateOnly(today.Year, today.Month, 1);
         RenderDualCalendar();
     }
 
@@ -1119,10 +2031,12 @@ public partial class MainWindow : Window
 
     private void CalConfirm_Click(object sender, RoutedEventArgs e)
     {
+        var today = DateOnly.FromDateTime(DateTime.Now);
         _histStartDate = _tempStartDate;
         _histEndDate = _tempEndDate;
+        _histUserPickedCustomRange = !(_histStartDate == today && _histEndDate == today);
         CalendarPopup.IsOpen = false;
         UpdateDateRangeButtonLabel();
-        RefreshHistoryView();
+        _ = RefreshHistoryViewAsync();
     }
 }

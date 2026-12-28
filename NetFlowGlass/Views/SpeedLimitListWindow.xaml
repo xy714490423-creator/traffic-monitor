@@ -84,9 +84,9 @@
                         <ColumnDefinition Width="150" />
                         <ColumnDefinition Width="90" />
                     </Grid.ColumnDefinitions>
-                    <Button Grid.Column="0" Content="程序名称  ⇅" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="SortByName_Click" />
-                    <Button Grid.Column="1" Content="限制下载  ⇅" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="SortByDown_Click" />
-                    <Button Grid.Column="2" Content="限制上传  ⇅" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="SortByUp_Click" />
+                    <Button x:Name="SortNameBtn" Grid.Column="0" Content="程序名称  ⇅" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="SortByName_Click" />
+                    <Button x:Name="SortDownBtn" Grid.Column="1" Content="限制下载  ⇅" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="SortByDown_Click" />
+                    <Button x:Name="SortUpBtn" Grid.Column="2" Content="限制上传  ▼" HorizontalAlignment="Left" Style="{StaticResource HeaderSortButtonStyle}" Click="SortByUp_Click" />
                     <TextBlock Grid.Column="3" Text="操作" VerticalAlignment="Center" FontSize="12.5" Foreground="{DynamicResource SecondaryTextBrush}" />
                 </Grid>
             </Border>
@@ -104,10 +104,10 @@
                                     <DataTemplate>
                                         <Border Padding="14,10"
                                                 BorderBrush="{DynamicResource DividerBrush}"
-                                                BorderThickness="0,0,0,1"
-                                                Background="Transparent">
+                                                BorderThickness="0,0,0,1">
                                             <Border.Style>
                                                 <Style TargetType="Border">
+                                                    <Setter Property="Background" Value="Transparent" />
                                                     <Style.Triggers>
                                                         <Trigger Property="IsMouseOver" Value="True">
                                                             <Setter Property="Background" Value="{DynamicResource RowHoverBrush}" />
@@ -131,13 +131,21 @@
                                                     </Grid.ColumnDefinitions>
                                                     <Image Source="{Binding Icon}" Width="30" Height="30" Margin="0,0,10,0" VerticalAlignment="Center" />
                                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                                        <StackPanel Orientation="Horizontal">
-                                                            <TextBlock Text="{Binding ExeName}"
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="*" />
+                                                                <ColumnDefinition Width="Auto" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Grid.Column="0"
+                                                                       Text="{Binding ExeName}"
                                                                        FontSize="13.5"
                                                                        FontWeight="Medium"
+                                                                       VerticalAlignment="Center"
                                                                        TextTrimming="CharacterEllipsis"
+                                                                       ToolTip="{Binding ExeName}"
                                                                        Foreground="{DynamicResource PrimaryTextBrush}" />
-                                                            <Border Background="{DynamicResource AccentSoftBgBrush}"
+                                                            <Border Grid.Column="1"
+                                                                    Background="{DynamicResource AccentSoftBgBrush}"
                                                                     CornerRadius="4"
                                                                     Padding="5,1"
                                                                     Margin="8,0,0,0"
@@ -146,7 +154,7 @@
                                                                            FontSize="10.5"
                                                                            Foreground="{DynamicResource AccentBrush}" />
                                                             </Border>
-                                                        </StackPanel>
+                                                        </Grid>
                                                         <TextBlock Text="{Binding DisplayName}"
                                                                    FontSize="11.5"
                                                                    Margin="0,2,0,0"
